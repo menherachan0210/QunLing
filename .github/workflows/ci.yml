@@ -41,7 +41,8 @@ jobs:
         working-directory: frontend
         run: |
           npx playwright install --with-deps chromium
-          npm test
+          # Each suite starts its own console with a fresh login budget.
+          for suite in tests/*.spec.ts; do npm test -- "$suite"; done
       - name: Check publishable files for private runtime state and credentials
         run: python scripts/Check-Release.py
       - name: Test public setup, files, tasks and fixed-source patches without the SDK
