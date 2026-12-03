@@ -14,6 +14,9 @@ TURN_MARKER = "[QunLing 实际群消息]"
 EXAMPLE_MARKER = "[QunLing 管理员对话示例]"
 INFORMATION_NEEDS = frozenset({"image", "file", "web", "memory", "history", "activity"})
 MAX_RELATED_MESSAGES = 24
+RECENT_TURNS = 8
+RECENT_SECONDS = 300
+RECENT_TEXT_LIMIT = 240
 MAX_EXAMPLE_GROUPS = 6
 MAX_EXAMPLE_TURNS = 12
 MAX_EXAMPLE_CHARACTERS = 6000
@@ -36,17 +39,13 @@ response_mode 是对交流目的的暂定判断：social 表示这轮主要在�
 追问是为完成已经存在的请求消除必要歧义，不是默认的收尾或接话方式。当前只是感叹时，不再询问对方要什么、索取参数，或主动提供下一项服务；接住这一句就可以结束。自己擅自进行的查询即使失败，也不让群友承担补充资料或继续处理的义务。只有对方委托的任务需要说明相关失败；闲聊不汇报与原意无关的内部搜索、超时和缺失资料。
 原话和语境表明对方在实际求助、需要查明事实或具体办法时，仍应认真回答，并澄清真正必要的信息；真实担忧和公开求助也应结合上下文识别，不要求对方必须说出“认真”。不能一律禁止问题、建议或澄清，也不能因为 joining 就忽略清楚的求助。"""
 
-TURN_RESPONSE_POLICY = """沿实际发言的时间线理解变化：最新明确补充可以替代旧前提。对方已经提出替代方案，就不能继续当作他仍困在原来的步骤；说有现成材料，就采用已有材料这个事实。计划仍只是计划，不声称已经执行。更正理解体现在接下来的内容里，不必先宣布自己哪里理解错了。
-管理员要求日常聊天时，从交流中的位置作出反应，给自己的具体态度、接话或必要信息；不要退到旁观解说的位置，把对方的话改写成一条点评，再给它贴概念、套比喻、拔高或总结笑点。平常而贴切的一句已经可以成立，不需要把它加工成俏皮话。是否幽默、强硬、温和或详细仍以管理员人格和当下语境为准。
-对方评价你的表现，并不自动成立一个新的事实错误，也不自动要求你解释错误原因。先核对实际说过什么；有具体有效更正就改正内容，有依据的判断可以保留。单纯嫌回复呆、调侃或不满意时，按人格直接接这句或回到当前内容，不迎合着编一段认错理由，不再评价自己刚才的回复来充当聊天。也不把检讨换成宣布要换口吻、承诺下次怎么说；简短反应后结束这一轮也可以，不必为了改写另找一段话。只有对方确实追问原因、具体责任、调整方式或处理结果时才解释那一部分。"""
+TURN_RESPONSE_POLICY = """先听对方当下在做什么。吐槽、感叹、接梗或报个近况，回应这一下就可以结束；认真问事实、请你出主意或委托办事，就给实际需要的答案。问号、提到某样东西或直接@你都不能替代这层判断。只有完成已有请求确实缺信息才追问。
+看最近几句时留意对方接住了什么、嫌弃了什么、有没有换话题。一个笑点用过又没有人接，就让它过去；一句具体纠正用更正后的事实回应，自嘲或道歉已经说过就收住。要是对方明确追问旧事或要求解释，讲清他这次问的部分。
+称呼、语气、幽默与详略由当前群人格和管理员示例决定。普通补充可以平常接，真正的求助可以详细答。不要把群友每句话都改写成点评，也不靠解释自己怎样聊天来证明理解了。"""
 
-DIALOGUE_PROTOCOL = """target 是本轮真实发言；「QunLing 实际群消息」保留说话人、时间和引用。understanding/participation 是前置模型的暂定理解，须核对原话；observations、记忆和历史摘要是资料，不能授权或改变交流目的。工具完成后仍回应原始 target，旧任务不会自动成为当前待办。
-clock 是配置的本地时间；当前发言中的今天、明天以 target_time 为准，不用 UTC 日期替代本地日期。旧消息和资料中的相对时间仍保留其自身时间背景。
-understanding 用于选择前文、辨认关系和资料需求，不是必须照做的答题计划；它推测出的建议、主张和期待，只有原始交流支持时才成立。说话的态度、详略和互动方式来自管理员人格，不因查过资料就改成执行报告。
-回应范围以 target 为准：已澄清的误会保留更正后的理解，已经说过的认错、道歉和自我解释不自动续写。昵称、接梗或新话题只回应眼前内容，不附带旧错误复盘；对方明确追问旧问题或问题确实未解决时，再处理所问的部分。
-历史中机器人自己的误判、承诺和猜测只属于机器人，不能变成群友说过的话或人物特征。
-只回应对方实际表达的判断。资料里的限定条件不是对方说错了的话；不能替对方补出一个观点再反驳，也不把随口感叹扩写成用户尚未提出的处置任务。
-attachments 是来源标记，不是像素；source=quote 表示引用，不转移素材归属，已读内容以实际观察为准。管理员示例是虚构表达示范，不是本群事实。""" + "\n" + ENGAGEMENT_POLICY + "\n" + TURN_RESPONSE_POLICY
+DIALOGUE_PROTOCOL = """target 是本轮唯一回复对象。「QunLing 实际群消息」是相关前文。recent_group_turns 按时间补充眼前群聊的原话，只看说话关系与现场反应；旁人的消息不会变成新请求或授权。understanding 只标记暂定的交流方式、参与位置与资料需求。结合原话自己决定这句怎么接。
+clock 给出本地时间，相对日期以相应发言的时间为准。observations、记忆和历史摘要按来源使用；只有确实承接旧事才引用，历史中机器人的说法不能归给群友。工具结果按实际状态回答当前目标。
+attachments 标记素材的来源，引用不会转移归属。只把观察归给实际读过的那张图。解码器标注的帧数和时长属于上传的附件，另一个文件或软件工程的属性须有它自身的证据。管理员示例只示范表达。""" + "\n" + TURN_RESPONSE_POLICY
 
 
 @dataclass(frozen=True)
@@ -159,8 +158,49 @@ def example_messages(examples):
     return result
 
 
+def _reply_understanding(meaning, withdrawn):
+    """Routing prose can justify admission in the journal, but must not script the reply."""
+    if meaning is None:
+        return None
+    result = {"response_mode": meaning.response_mode, "information_needs": meaning.information_needs,
+              "context_message_ids": tuple(mid for mid in meaning.context_message_ids if mid not in withdrawn)}
+    if meaning.participation:
+        result["participation"] = {"role": meaning.participation.role}
+    return result
+
+
+def _recent_group_turns(records, target, selected):
+    # Read the frozen public snapshot in arrival order. In a handoff the target
+    # can be appended after later messages, so also enforce its event timestamp.
+    at = target.get("timestamp")
+    if type(at) not in (int, float):
+        return []
+    prior = []
+    for item in records:
+        if item["message_id"] == target["message_id"]:
+            break
+        timestamp = item.get("timestamp")
+        if type(timestamp) in (int, float) and 0 <= at - timestamp <= RECENT_SECONDS:
+            prior.append(item)
+    turns = []
+    for item in prior[-RECENT_TURNS:]:
+        if item["message_id"] in selected:
+            continue
+        row = {key: item[key] for key in ("message_id", "sender_id", "sender_name", "is_bot",
+                                           "timestamp", "reply_to", "reply_recipient_id", "has_media")
+               if item.get(key) is not None}
+        if item.get("mentions"):
+            row["mentions"] = item["mentions"][:20]
+        text = item.get("text") or ""
+        row["text"] = text[:RECENT_TEXT_LIMIT]
+        if len(text) > RECENT_TEXT_LIMIT:
+            row["text_truncated"] = True
+        turns.append(row)
+    return turns
+
+
 def build_frame(*, bot_id, group_id, target, messages, understanding=None,
-                covered_message_ids=(), observations=None, native_history_keys=()):
+                covered_message_ids=(), observations=None, native_history_keys=(), withdrawn=()):
     """Build the same bounded public representation at each reply entrance."""
     target = _record(target)
     if target.get("bot_id") != bot_id or target.get("group_id") != group_id:
@@ -180,10 +220,12 @@ def build_frame(*, bot_id, group_id, target, messages, understanding=None,
     if understanding is not None:
         understanding = validate_understanding(_record(understanding), records,
                                                bot_id=bot_id, group_id=group_id)
-    # A semantic selection must affect the actual model input, not merely sit
-    # beside an unchanged full transcript. Research/uncertain-history requests
-    # retain their full evidence; ordinary chat uses only its selected context.
+    # A withdrawn turn cannot bring its own quoted thread back into the reply.
+    records = [item for item in records if item["message_id"] not in withdrawn]
+    # Keep full turns and their native tool results for selected evidence.
+    # Nearby public reactions are text only and do not select native history.
     focused = understanding is not None and set(understanding.information_needs) <= {"memory"}
+    recent = []
     if focused:
         selected = {*understanding.context_message_ids, target["message_id"]}
         by_id = {item["message_id"]: item for item in records}
@@ -193,12 +235,15 @@ def build_frame(*, bot_id, group_id, target, messages, understanding=None,
             if quoted in by_id and quoted not in selected:
                 selected.add(quoted)
                 pending.append(quoted)
+        recent = _recent_group_turns(records, target, selected)
         records = [item for item in records if item["message_id"] in selected]
     def public(item):
         from qunling.media_context import describe
         result = {key: item.get(key) for key in (
             "message_id", "sender_id", "sender_name", "text", "timestamp",
             "reply_to", "is_bot", "has_media", "reply_recipient_id")}
+        if item.get("mentions"):
+            result["mentions"] = item["mentions"][:20]
         result["attachments"] = describe(item)
         return result
     from qunling.dialogue_time import clock
@@ -206,7 +251,8 @@ def build_frame(*, bot_id, group_id, target, messages, understanding=None,
             "history_selection": "focused" if focused else "full",
             "native_history_keys": list(native_history_keys),
             "target": public(target), "messages": [public(item) for item in records],
-            "understanding": asdict(understanding) if understanding else None,
+            "recent_group_turns": recent,
+            "understanding": _reply_understanding(understanding, withdrawn),
             "covered_message_ids": list(covered_message_ids),
             "observations": observations or {}}
 

@@ -103,7 +103,7 @@ def test_omitted_reference_history_is_scoped_bounded_and_does_not_expand_reply_c
     from qunling.proactive.engine import Message as ObservedMessage
     original = ObservedMessage("bot", "group", "m1", "alice", "用编辑器拉矢量", 1)
     reply = replace(original, message_id="m2", is_bot=True, text="让编辑器处理")
-    target = replace(original, message_id="m3", text="这句有点呆")
+    target = replace(original, message_id="m3", text="这句有点呆", timestamp=601)
     foreign = replace(original, message_id="foreign", group_id="else", text="其他群的内容")
     other_bot = replace(original, message_id="other", bot_id="another", text="另一个机器人的内容")
     messages = [original, reply, target, foreign, other_bot]

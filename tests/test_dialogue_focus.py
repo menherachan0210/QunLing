@@ -63,7 +63,8 @@ async def test_first_utterance_is_interpreted_with_selected_persona_without_inve
     assert payload["target"]["text"] == "我这乐坛新人还能复出吗"
     host.prepare_prompt(query)
     frame = json.loads(next(m.content for m in query.prompt.messages if m.content.startswith(FRAME_MARKER)).split("\n", 1)[1])
-    assert frame["understanding"]["purpose"] == "自嘲很久没练琴，邀请接话"
+    assert "purpose" not in frame["understanding"]
+    assert query.variables[dialogue_focus.MARKER]["understanding"]["purpose"] == "自嘲很久没练琴，邀请接话"
     assert frame["understanding"]["information_needs"] == []
     bridge._complete.assert_awaited_once()
     bridge.bot.adapter.send_message.assert_not_awaited()

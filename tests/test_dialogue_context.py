@@ -107,6 +107,59 @@ def test_new_topic_excludes_unselected_history_without_deleting_transcript():
     assert [item.model_dump() for item in history] == original
 
 
+def test_nearby_feedback_is_visible_without_reopening_its_member_task():
+    debt = record("debt", "a", "抽新卡在还债", 900)
+    joke = record("joke", "bot-account", "还分期？", 905, bot=True)
+    feedback = dict(record("feedback", "a", "人机", 925), reply_to="joke", mentions=["bot-account"])
+    target = dict(record("now", "a", "我可是天命欧皇", 985), mentions=["friend"])
+    rows = [record("expired", "b", "很久以前的事", 100), debt, joke, feedback,
+            dict(feedback, group_id="elsewhere", message_id="foreign", text="另一个群"),
+            record("withdrawn", "b", "已经撤回", 932), record("future", "b", "之后才发", 990),
+            target, record("later", "b", "同一秒后来才到", 985)]
+    frame = build_frame(bot_id="bot", group_id="30000", target=target, messages=rows,
+        understanding={"purpose": "鼓励继续讲还债梗", "context_message_ids": ["debt", "joke"],
+                       "information_needs": [], "response_mode": "social"},
+        withdrawn={"withdrawn"})
+    assert [row["message_id"] for row in frame["messages"]] == ["debt", "joke", "now"]
+    assert [(row["text"], row["sender_id"], row["reply_to"]) for row in frame["recent_group_turns"]] == [
+        ("人机", "a", "joke")]
+    assert frame["recent_group_turns"][0]["mentions"] == ["bot-account"]
+    assert frame["target"]["mentions"] == ["friend"]
+    history = [Message(role="user", content="人机"), Message(role="assistant", tool_calls=[{
+        "id": "old-call", "type": "function", "function": {"name": "old_task", "arguments": "{}"}}]),
+        Message(role="tool", tool_call_id="old-call", content="旧任务的私有结果")]
+    prompt = [Message(**item) for item in conversation_messages(frame)]
+    _, merged, current, _ = assemble(prompt, history, [], ["1", "2", "3"],
+        [{"metadata": {"actor_id": "a", "platform_message_id": "feedback"}}, {}, {}],
+        NS(input=NS(to_text=lambda: target["text"], contents=[])))
+    wire = "\n".join(str(m.content) for m in [*merged, *current])
+    assert wire.count("人机") == 1
+    assert all(word not in wire for word in ("旧任务的私有结果", "鼓励继续讲还债梗", "另一个群", "已经撤回"))
+    assert not any(m.role == "tool" or m.tool_calls for m in merged)
+
+
+def test_recent_group_turns_stay_bounded_and_do_not_duplicate_selected_text():
+    rows = [record(str(i), "a", "字" * 700, 100 + i) for i in range(12)]
+    target = record("now", "b", "轮到我了", 113)
+    frame = build_frame(bot_id="bot", group_id="30000", target=target, messages=[*rows, target],
+        understanding={"purpose": "轮到另一位", "context_message_ids": ["8"], "information_needs": []})
+    nearby = frame["recent_group_turns"]
+    assert [r["message_id"] for r in nearby] == ["4", "5", "6", "7", "9", "10", "11"]
+    assert all(len(r["text"]) == 240 and r["text_truncated"] for r in nearby)
+
+
+def test_withdrawn_selected_quote_does_not_reopen_a_distant_thread():
+    old = record("old", "a", "旧的话题", 1)
+    recalled = dict(record("gone", "b", "刚才说错了", 800), reply_to="old")
+    target = record("now", "c", "接着聊", 850)
+    frame = build_frame(bot_id="bot", group_id="30000", target=target, messages=[old, recalled, target],
+        understanding={"purpose": "继续讨论", "context_message_ids": ["gone"], "information_needs": []},
+        withdrawn={"gone"})
+    assert frame["messages"] == [frame["target"]]
+    assert frame["recent_group_turns"] == []
+    assert frame["understanding"]["context_message_ids"] == ()
+
+
 def test_native_transcript_selection_retains_the_selected_turn_and_its_tool_pair():
     from qunling.dialogue_context import history_key
     target = record("now", "20001", "刚才的结果呢", 2)

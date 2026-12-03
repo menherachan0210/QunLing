@@ -103,7 +103,7 @@ async def test_vision_receives_original_statement_current_goal_and_separate_spea
     present_history(item, 100)
     monkeypatch.setattr("pkg.tools.load_image", AsyncMock(return_value="data:image/jpeg;base64,AA=="))
     plugin.invoke_llm = AsyncMock(return_value=SimpleNamespace(content="合成分析", tool_calls=[]))
-    await read_images(plugin, item, {
+    result = await read_images(plugin, item, {
         "image_refs": ["img_1", "img_2"], "question": goal, "message_refs": ["m_1"],
     })
     call = plugin.invoke_llm.call_args.kwargs
@@ -117,6 +117,10 @@ async def test_vision_receives_original_statement_current_goal_and_separate_spea
     assert first["speaker"] != second["speaker"]
     assert first["is_questioner"] is False and second["is_questioner"] is True
     assert first["selected_image_refs"] == ["img_1"]
+    assert result["image_sources"] == {
+        "img_1": {"message_ref": first["message_ref"], "speaker": first["speaker"]},
+        "img_2": {"message_ref": second["message_ref"], "speaker": second["speaker"]},
+    }
     assert sum(element.type == "image_url" for element in content) == 2
     assert "sender_id" not in json.dumps(evidence)
     assert "private=" not in json.dumps(evidence)

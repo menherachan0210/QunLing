@@ -32,9 +32,10 @@ def contact_sheet(image):
     tile_w, tile_h = 300, 260
     sheet = Image.new("RGB", (columns * tile_w, math.ceil(len(samples) / columns) * tile_h + 42), "white")
     draw = ImageDraw.Draw(sheet)
-    label = "Sampled animation frames; not full playback"
+    label = "Attachment preview - labels added by decoder"
     draw.text((5, 4), label, fill="black")
-    status = f"{len(ends)} frames / {total / 1000:.2f}s" if complete else f"PARTIAL: first {len(ends)} frames / {total / 1000:.2f}s"
+    scope = "This attachment only" if complete else "PARTIAL: decoded prefix of attachment"
+    status = f"{scope}: {len(ends)} frames / {total / 1000:.2f}s"
     draw.text((5, 20), status, fill="black")
     for offset, index in enumerate(samples):
         image.seek(index)

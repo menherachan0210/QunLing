@@ -91,7 +91,9 @@ def test_grounded_participation_survives_frames_but_never_grants_permissions():
     assert decision.understanding.participation.can_respond
     frame = build_frame(bot_id="bot", group_id="group", target=message(), messages=context.messages,
                         understanding=decision.understanding)
-    assert frame["understanding"]["participation"] == participation()
+    assert frame["understanding"]["participation"] == {"role": "joining"}
+    assert "purpose" not in frame["understanding"]
+    assert decision.understanding.participation.entry_point == participation()["entry_point"]
     assert validate_decision(value, replace(context, mode="quiet")) is None
     assert validate_decision(value, replace(context, covered_message_ids=("m1",))) is None
     value["understanding"]["context_message_ids"] = []

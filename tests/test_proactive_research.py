@@ -80,9 +80,9 @@ async def test_draft_promotes_spontaneous_comment_to_read_images_from_another_me
     query = query_for(bridge, question)
     host.prepare_prompt(query)
     frame = dialogue_prompt(query)
-    assert frame["understanding"]["purpose"] == interpretation["purpose"]
+    assert "purpose" not in frame["understanding"]
     assert frame["understanding"]["context_message_ids"] == ["101"]
-    assert frame["understanding"]["participation"] == interpretation["participation"]
+    assert frame["understanding"]["participation"] == {"role": "joining"}
     assert frame["target"]["sender_id"] == "20002"
     assert "主动接话" in query.prompt.messages[1].content
     assert "read_group_context_images" in query.prompt.messages[1].content

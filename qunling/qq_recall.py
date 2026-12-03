@@ -131,6 +131,13 @@ def event_recalled(adapter, event):
     return bool(state and event_key(event) in state.recalled)
 
 
+def withdrawn_group_messages(adapter, group, message_ids):
+    state = _state(adapter)
+    if not state or not state.recalled:
+        return frozenset()
+    return frozenset(mid for mid in message_ids if ('group', group, mid) in state.recalled)
+
+
 @contextmanager
 def protect(adapter, keys, *, query=None):
     state = _state(adapter, create=True)
