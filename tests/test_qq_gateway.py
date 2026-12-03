@@ -27,7 +27,8 @@ def gateway(service, tmp_path, monkeypatch):
     query = service.query
     query.instance_uuid, query.workspace_uuid, query.placement_generation = "i", "w", 1
     app = NS(query_pool=NS(get_query=AsyncMock(return_value=query)))
-    query.adapter._runtime = NS(ap=app, adapter=query.adapter, enable=True, bot_entity=NS(enable=True))
+    query.adapter._runtime = NS(ap=app, adapter=query.adapter, enable=True, execution_context=binding,
+                                bot_entity=NS(enable=True, uuid=query.bot_uuid))
     handler = RuntimeConnectionHandler(NS(), None, app)
     handler._require_runtime_action_context = lambda: binding
     handler._require_plugin_action_context = AsyncMock(return_value=(binding, identity))

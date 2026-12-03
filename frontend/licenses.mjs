@@ -15,7 +15,8 @@ for (const [folder, info] of Object.entries(lock.packages).sort(([a], [b]) =>
     .find((name) => /^licen[cs]e(?:\..*)?$/i.test(name));
   const licensePath = license ? path.join(folder,license) : path.join('licenses',manifest.name+'.txt');
   if (!fs.existsSync(licensePath)) throw new Error(`Missing license for ${manifest.name}`);
-  output += `${manifest.name} ${manifest.version}\n${"=".repeat(64)}\n${fs.readFileSync(licensePath, "utf8").trim()}\n\n`;
+  const text = fs.readFileSync(licensePath, "utf8").replace(/\r\n?/g, "\n").trim();
+  output += `${manifest.name} ${manifest.version}\n${"=".repeat(64)}\n${text}\n\n`;
 }
 fs.mkdirSync("public", { recursive: true });
 fs.writeFileSync("public/licenses.txt", output.trimEnd() + "\n");
