@@ -24,7 +24,7 @@ server {
     ssl_session_cache shared:QunLingTLS:5m;
     ssl_session_timeout 1d;
     ssl_session_tickets off;
-    client_max_body_size 384k;
+    client_max_body_size 2m;
     access_log off;
     if ($host != 203.0.113.8) { return 444; }
     location / {

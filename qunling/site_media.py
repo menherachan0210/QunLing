@@ -13,7 +13,7 @@ _SLOT = threading.Lock()
 
 def display_webp(raw):
     # Only one decoder across simultaneous page requests, including cache misses.
-    if not 384 * 1024 <= len(raw) <= 2 * 1024 * 1024 or not _SLOT.acquire(timeout=1):
+    if not 384 * 1024 <= len(raw) <= 8 * 1024 * 1024 or not _SLOT.acquire(timeout=1):
         return None
     try:
         return _convert(raw)
@@ -47,7 +47,7 @@ def _worker():
     handle = limits(memory_bytes=128 * 1024 * 1024, cpu_seconds=2, max_processes=1)
     from PIL import Image
 
-    with Image.open(io.BytesIO(sys.stdin.buffer.read(2 * 1024 * 1024)), formats=["PNG"]) as image:
+    with Image.open(io.BytesIO(sys.stdin.buffer.read(8 * 1024 * 1024)), formats=["PNG"]) as image:
         if (image.width * image.height > 2_500_000 or image.is_animated
                 or image.mode not in ("RGB", "RGBA") or "transparency" in image.info
                 or "exif" in image.info):

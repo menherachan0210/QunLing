@@ -1,0 +1,14 @@
+[Unit]
+Description=Configure HTTPS for QunLing group websites
+After=network-online.target nginx.service docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/qunling-site-domains.env
+StateDirectory=qunling-domains
+UMask=0077
+TimeoutStartSec=240
+ExecStart=/usr/bin/python3 -IB /opt/qunling-domains/site_domains.py --address ${SITE_ADDRESS}
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true

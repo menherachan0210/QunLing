@@ -3,13 +3,15 @@ import base64
 import json
 import re
 import threading
+import time
 from urllib.parse import parse_qs, urlsplit
 
 from bootstrap import console
 from bootstrap.api import SetupError
 
 _LINK = re.compile(r"/s/([0-9a-f]{40})/")
-_SLOTS = threading.BoundedSemaphore(3)
+# A full response can contain 27 MiB of base64 before HTTP framing.
+_SLOTS = threading.BoundedSemaphore(1)
 _BASE = ("default-src 'none'; object-src 'none'; base-uri 'none'; worker-src 'none'; connect-src 'none'; "
          "frame-ancestors 'self'; style-src 'unsafe-inline' data:; ")
 _ISOLATED = (_BASE + "sandbox allow-scripts; frame-src blob:; script-src 'unsafe-inline' data:; "
@@ -26,7 +28,20 @@ button{background:#186a4f;border:none;color:white;cursor:pointer}</style>
 <button>进入网站</button></form></html>"""
 
 
-def _document(pages, draft):
+def domain_status(state, host):
+    report = state.read("site-domains.json", {})
+    if isinstance(report, dict) and isinstance(report.get("hosts"), dict):
+        hosts = report["hosts"]
+        fresh = time.time() - report.get("updated", 0) < 240
+        status = hosts.get(host, "pending") if fresh else "offline"
+        return {"hosts": sorted(h for h in hosts if hosts[h] == "ready"),
+                "domain_status": status, "server_ip": report.get("address", "")}
+    hosts = state.read("site-hosts.json", [])
+    hosts = hosts if isinstance(hosts, list) else []
+    return {"hosts": hosts, "domain_status": "ready" if host in hosts else "manual"}
+
+
+def _parts(pages, draft):
     from qunling.site_files import NAME
 
     # Only restricted paths and base64 cross the outer script boundary. Navigating
@@ -47,7 +62,7 @@ color:#445369;background:#f7f8fa}</style>
 <div role="status" id="opening">正在打开群网站…</div>
 <iframe title="群网站内容" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
 <script>
-const pages=""" + json.dumps(pages) + """;
+const pages=""", json.dumps(pages), """;
 const frame = document.querySelector("iframe");
 const opening = document.getElementById("opening");
 let current;
@@ -75,11 +90,16 @@ show("index.html");
 </script></html>""")
 
 
+def _document(pages, draft):
+    return "".join(_parts(pages, draft))
+
+
 def _respond(handler, text, policy, status=200):
-    raw = text.encode()
+    parts = text if isinstance(text, tuple) else (text,)
+    length = sum(len(p) if p.isascii() else len(p.encode()) for p in parts)
     handler.send_response(status)
     handler.send_header("Content-Type", "text/html; charset=utf-8")
-    handler.send_header("Content-Length", str(len(raw)))
+    handler.send_header("Content-Length", str(length))
     handler.send_header("Cache-Control", "private, no-store")
     handler.send_header("X-Content-Type-Options", "nosniff")
     handler.send_header("Referrer-Policy", "no-referrer")
@@ -87,7 +107,9 @@ def _respond(handler, text, policy, status=200):
     handler.send_header("Content-Security-Policy", policy)
     handler.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
     handler.end_headers()
-    handler.wfile.write(raw)
+    for part in parts:
+        for index in range(0, len(part), 65536):
+            handler.wfile.write(part[index:index + 65536].encode())
 
 
 def website(handler):
@@ -107,7 +129,7 @@ def website(handler):
     if embedded and (handler.command != "GET" or not handler._authorized()):
         handler._reject_post(403, {"error": "未授权。"})
         return True
-    if not _SLOTS.acquire(blocking=False):
+    if not _SLOTS.acquire(timeout=8):
         handler._reject_post(503, {"error": "请稍后重试。"})
         return True
     try:
@@ -134,7 +156,7 @@ def website(handler):
             text = _LOCK_FORM.replace("{error}", "<small>密码不正确</small>" if password else "")
             _respond(handler, text, _LOCKED, 403 if password else 200)
         else:
-            _respond(handler, _document(data["pages"], data.get("draft")), _ISOLATED)
+            _respond(handler, _parts(data["pages"], data.get("draft")), _ISOLATED)
     except (ValueError, SetupError, KeyError, OSError) as exc:
         status = 404 if getattr(exc, "status", 503) in (400, 403, 404) else 503
         handler._send(status, {"error": "页面不存在。" if status == 404 else "页面暂不可用。"})

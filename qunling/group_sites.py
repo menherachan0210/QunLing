@@ -15,11 +15,11 @@ from urllib.parse import urlsplit
 import zipfile
 
 from qunling.assets import data_root
-from qunling.site_files import SiteError, amend, encoded, render_pages
+from qunling.site_files import IMAGE_LIMIT, SiteError, amend, encoded, render_pages
 
 HISTORY = 20
-SITE_BYTES = 24 * 1024 * 1024
-TOTAL_BYTES = 256 * 1024 * 1024
+SITE_BYTES = 128 * 1024 * 1024
+TOTAL_BYTES = 1024 * 1024 * 1024
 TOKEN = re.compile("[a-f0-9]{40}")
 DOMAIN = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 
@@ -138,16 +138,22 @@ class Sites:
                 raise SiteError("页面不存在。", 404)
             state = json.loads(row["state"])
             number = state["draft"] if link == row["preview"] else state["live"]
-            if not state["enabled"] or not number:
+            welcome = not number and bool(host) and not link
+            if not state["enabled"] or not (number or welcome):
                 raise SiteError("页面不存在。", 404)
             if not console and state["password"]:
                 if not password or not isinstance(password, str) or len(password) > 96:
                     return {"locked": True}
                 if not hmac.compare_digest(password_hash(password, state["salt"]), state["password"]):
                     return {"locked": True}
-            version = db.execute("SELECT source,images FROM versions WHERE site=? AND number=?",
-                                 (row["site"], number)).fetchone()
-            files = restore_files(db, row["site"], version)
+            if welcome:
+                # Never promote a draft or reveal its contents on the public domain.
+                from bootstrap.site_demo import FILES
+                files = FILES
+            else:
+                version = db.execute("SELECT source,images FROM versions WHERE site=? AND number=?",
+                                     (row["site"], number)).fetchone()
+                files = restore_files(db, row["site"], version)
             db.commit()
             pages = render_pages(files, display=True)
             if not console:
@@ -281,16 +287,20 @@ class Sites:
                             + COALESCE((SELECT sum(length(CAST(source AS BLOB))) FROM versions WHERE site=?),0)""",
                           (key, key)).fetchone()[0]
         if used > SITE_BYTES:
-            raise SiteError("本群历史版本和图片总量超过 24 MiB，请减少图片大小。")
+            raise SiteError("本群历史版本和图片总量超过 128 MiB，请减少图片大小。")
         history = [dict(r) for r in db.execute("""SELECT number,updated,author,summary,released FROM versions
                                                  WHERE site=? ORDER BY number DESC""", (key,))]
         current = site["draft"] or site["live"]
         names = []
+        sizes = {}
         if current:
             version = lookup(current)
             names = list(json.loads(version["source"])) + list(json.loads(version["images"]))
+            sizes = dict(db.execute("""SELECT j.key, length(m.data) FROM json_each(?) j
+                                    JOIN media m ON m.site=? AND m.sha=j.value""", (version["images"], key)))
         result = {k: site[k] for k in ("revision", "enabled", "policy", "host", "draft", "live", "count", "updated")}
         result.update(protected=bool(site["password"]), files=names, history=history,
+                      image_sizes=sizes, image_remaining=IMAGE_LIMIT - sum(sizes.values()),
                       used=used, limit=SITE_BYTES, views=row["views"] if row else 0)
         if site["enabled"]:
             base = "https://" + site["host"] if site["host"] else site["origin"]

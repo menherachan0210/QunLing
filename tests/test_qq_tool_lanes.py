@@ -113,6 +113,11 @@ async def test_quick_operation_cannot_become_a_download_while_queued(managed):
     ('file_task', 'plugin', {'action': 'status', 'wait_seconds': 0}, 'quick'),
     ('file_task', 'plugin', {'action': 'list'}, 'quick'),
     ('file_task', 'plugin', {'action': 'cancel'}, 'general'),
+    ('group_site', 'plugin', {'action': 'inspect'}, 'quick'),
+    ('group_site', 'plugin', {'action': 'source'}, 'quick'),
+    ('group_site', 'plugin', {'action': 'code'}, 'general'),
+    ('group_site', 'plugin', {'action': 'publish'}, 'general'),
+    ('group_site', 'mcp', {'action': 'inspect'}, 'general'),
 ])
 def test_mixed_action_tools_keep_waits_and_mutations_out_of_quick_lane(name, source, params, expected):
     assert dispatch._tool_lane(name, source, params) == expected

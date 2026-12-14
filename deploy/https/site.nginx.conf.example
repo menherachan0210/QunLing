@@ -1,5 +1,4 @@
-# Replace club.example.org everywhere. The host is dedicated to a single group.
-# Set up the HTTP block and issue a webroot certificate before enabling TLS.
+# Dedicated group website. Only the public reader is reachable.
 server {
     listen 80;
     server_name club.example.org;
@@ -30,7 +29,7 @@ server {
         proxy_set_header Cookie "";
         proxy_set_header Authorization "";
         proxy_hide_header Set-Cookie;
-        proxy_read_timeout 20s;
+        proxy_read_timeout 45s;
     }
     location / { return 404; }
 }

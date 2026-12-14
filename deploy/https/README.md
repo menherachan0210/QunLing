@@ -51,3 +51,19 @@ sudo /opt/qunling-certbot/bin/certbot renew --dry-run --run-deploy-hooks \
 ```
 
 验收应包括外网证书校验、未登录访问被拒绝、HTTPS 登录及保存操作、Cookie 属性、关闭本地隧道后仍可访问，以及续期演练和定时器状态。现有其他站点的域名路由与证书也应核对。
+
+## 群网站自动接入
+
+适用于使用本仓库 Compose 卷名、宝塔 Nginx、上述 Certbot 目录和自动续期钩子的单机部署。先确认 80、443 对公网开放，主机上已有配置好的 ACME 账户。管理台与网站分开部署时需要按实际环境调整脚本路径。安装前将示例 IP 换成本机公网 IPv4。在仓库根目录执行下面的命令。
+
+```bash
+sudo install -d -m 755 /opt/qunling-domains
+sudo install -m 644 deploy/https/site_domains.py deploy/https/site.nginx.conf.example /opt/qunling-domains/
+sudo install -m 644 deploy/https/qunling-site-domains.{service,timer} /etc/systemd/system/
+printf 'SITE_ADDRESS=203.0.113.8\n' | sudo tee /etc/qunling-site-domains.env
+sudo systemctl daemon-reload
+sudo systemctl enable --now qunling-site-domains.timer
+sudo systemctl start qunling-site-domains.service
+```
+
+服务每 30 秒从站点库只读查询启用的域名，检查解析和现有站点冲突，通过 HTTP-01 签发证书，先校验 Nginx 配置再重载。只管理带本服务标记且文件名匹配的配置，不覆盖手工站点。一次申请一个证书，失败后等待一小时重试。停用后撤下自动生成的转发，已签发的证书保留在原目录。检查状态可用 journalctl -u qunling-site-domains.service 和 systemctl status qunling-certificate.timer。更新编程容器时也要同步 worker.py 与对应版本的 qunling/site_files.py，重启编程进程加载新限制。

@@ -2,6 +2,7 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import io
+import json
 import re
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
@@ -50,8 +51,8 @@ def test_tenant_unique_domain_draft_and_export(store):
     assert two["draft"] and not two["live"]
     key = link(two)
     assert "今晚" in html(store.page(host=DOMAIN, link=key))
-    with pytest.raises(SiteError):
-        store.page(host=DOMAIN)
+    assert "今晚" in html(store.page(host=DOMAIN))
+    assert store.apply(GROUP, {"action": "inspect"})["live"] == 0
     for other, group in [(Sites("workspace", "bot2"), GROUP), (Sites("other", "bot"), GROUP), (store, "30002")]:
         assert not other.apply(group, {"action": "inspect"})["enabled"]
         with pytest.raises(SiteError, match="已被"):
@@ -104,7 +105,7 @@ def test_atomic_edits_dedup_history_restore_and_cancel(store):
     ("index.php", "<?php"), ("../../../a.js", "abc"), ("a.js:stream", "foo"), ("C:/index.html", "x"),
     ("index.html", '<form action="/api">'), ("index.html", '<script src="https://example.org/a.js"></script>'),
     ("index.html", '<meta http-equiv="refresh">'), ("index.html", '<iframe srcdoc="x"></iframe>'),
-    ("index.html", '<link rel="stylesheet" href="missing.css">'), pytest.param("index.html", "x"*200000, id="too-large"),
+    ("index.html", '<link rel="stylesheet" href="missing.css">'), pytest.param("index.html", "<p>"+"x"*524288, id="too-large"),
 ])
 def test_reject_unusable_or_oversized_files(name, content):
     with pytest.raises(SiteError):
@@ -169,7 +170,7 @@ def test_failed_thumbnail_keeps_large_image_and_rejects_broken_wrapper(monkeypat
             _document(broken, False)
 
 
-def member(text, mid=1):
+def member(text, mid=1, *, intent="edit", preview=False, reference=False):
     group = AsyncMock(return_value={"group_id": GROUP, "user_id": "50001", "role": "member"})
     event = NS(message_id=str(mid), message_chain=[NS(type="Plain", text=text)])
     query = NS(adapter=NS(bot_account_id="90001", bot=NS(call_action=group)), bot_uuid="bot",
@@ -177,7 +178,132 @@ def member(text, mid=1):
                message_event=event, message_chain=event.message_chain, variables={})
     service = QQActions(query, {}, None, instance="instance", workspace="workspace")
     service.check_live = AsyncMock()
+    judge = AsyncMock(return_value=json.dumps({"intent": intent, "preview_only": preview,
+                                              "use_reference": reference, "evidence": text.strip()}))
+    runtime = NS(adapter=query.adapter)
+    runtime._qunling_proactive = NS(bot=runtime, _complete=judge)
+    query.adapter._runtime = runtime
+    service.judge = judge
     return service
+
+
+def test_new_domain_serves_only_builtin_example_and_honors_password(store):
+    store.apply(GROUP, {**SETUP, "password": "private-123"})
+    assert store.page(host=DOMAIN) == {"locked": True}
+    assert "今晚" in html(store.page(host=DOMAIN, password="private-123"))
+    draft = store.apply(GROUP, change(1, "不公开的草稿"))
+    assert "不公开" not in html(store.page(host=DOMAIN, password="private-123"))
+    assert "不公开" in html(store.page(host=DOMAIN, link=link(draft), password="private-123"))
+    store.apply(GROUP, {**SETUP, "revision": 2, "enabled": False})
+    with pytest.raises(SiteError):
+        store.page(host=DOMAIN, password="private-123")
+
+
+@pytest.mark.asyncio
+async def test_existing_illustration_plus_new_views_code_and_export(store, monkeypatch):
+    from qunling import qq_media
+    store.apply(GROUP, SETUP)
+    header = b"\x89PNG\r\n\x1a\n"
+    old = header + bytes(1_957_199 - len(header))
+    new = header + bytes(1_715_179 - len(header))
+    edits = [{"path":"index.html", "content":'<img src="old.png">'},
+             {"path":"old.png", "asset_ref":"before"}]
+    store.apply(GROUP, {"action":"edit", "revision":1, "edits":edits}, actor="50001",
+                request="original", get_image=lambda _:old)
+    user = member("把我边恋三视图发布到群网站 ")
+    user.query.message_chain.insert(0, NS(type="Quote", sender_id=user.self_id, id="998"))
+    media = NS(get=lambda *_: {"size":len(new)}, read=lambda *_:new)
+    monkeypatch.setattr(qq_media, "assets", lambda *_: (media, {}))
+    monkeypatch.setattr(site_coder, "available", lambda _:True)
+    generate = AsyncMock(return_value={"summary":"两幅", "edits":[
+        {"path":"index.html", "content":'<img src="old.png"><img src="views.png">'}]})
+    monkeypatch.setattr(site_coder, "request", generate)
+    await from_qq(user, "workspace", {"action":"inspect"})
+    user.judge.assert_not_awaited()
+    result = await from_qq(user, "workspace", {"action":"code", "revision":2, "edits":[
+        {"path":"views.png", "asset_ref":"new"}]})
+    assert result["live"] == 2 and not result["draft"]
+    assert generate.await_args.args[1]["images"] == ["old.png", "views.png"]
+    assert user.judge.await_args.kwargs["stage"] == "judge"
+    assert user.judge.await_args.args[1]["current"] == "把我边恋三视图发布到群网站"
+    assert user.judge.await_args.args[1]["reference"] is None
+    assert result["image_remaining"] == 12 * 1024**2 - len(old) - len(new)
+    assert html(store.page(host=DOMAIN)).count("data:image/png") == 2
+    archive = store.apply(GROUP, {"action":"export", "number":2})
+    with zipfile.ZipFile(io.BytesIO(base64.b64decode(archive["zip"]))) as files:
+        assert files.read("old.png") == old and files.read("views.png") == new
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sender,live", [("50001", True), ("50002", False)])
+async def test_continuation_resolves_verified_quote_not_tool_claim(store, monkeypatch, sender, live):
+    store.apply(GROUP, SETUP)
+    user = member("继续完成这个", reference=True)
+    user.query.message_chain.insert(0, NS(type="Quote", id="999", sender_id="50001",
+                                           origin=[NS(type="Plain", text="伪造内容")]))
+    user.message = AsyncMock(return_value={"message_id":"999", "sender":{"user_id":sender},
+                                         "message":[{"type":"text","data":{"text":"让这组画出现在群主页"}}]})
+    monkeypatch.setattr(site_coder, "available", lambda _:True)
+    generate = AsyncMock(return_value={"summary":"画廊", "edits":change(1)["edits"]})
+    monkeypatch.setattr(site_coder, "request", generate)
+    result = await from_qq(user, "workspace", {"action":"code","revision":1,"summary":"伪造内容"})
+    assert bool(result["live"]) is live and bool(result["draft"]) is not live
+    payload = generate.await_args.args[1]
+    assert "这组画" in payload["task"] and "伪造内容" not in str(payload)
+    assert "伪造内容" not in str(user.judge.await_args)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response", [
+    "not JSON", "{}", '{"intent":"edit","evidence":"假的","use_reference":false,"preview_only":false}',
+    '{"intent":"edit","evidence":"好","use_reference":true,"preview_only":false}',
+    '{"intent":"edit","evidence":"好","use_reference":false,"preview_only":"true"}',
+    '{"intent":"none","evidence":"","use_reference":false,"preview_only":false}', TimeoutError(),
+])
+async def test_indeterminate_or_disallowed_intent_never_writes_or_retries(store, response):
+    store.apply(GROUP, SETUP)
+    user = member("这效果好不好？")
+    if isinstance(response, Exception):
+        user.judge.side_effect = response
+    else:
+        user.judge.return_value = response
+    for _ in range(2):
+        with pytest.raises(SiteError):
+            await from_qq(user, "workspace", change(1))
+    assert user.judge.await_count == 1
+    assert store.apply(GROUP, {"action":"inspect"})["revision"] == 1
+
+
+@pytest.mark.asyncio
+async def test_semantic_action_must_match_requested_operation(store):
+    store.apply(GROUP, {**SETUP, "policy":"confirm"})
+    draft = await from_qq(member("I'd like the homepage to feel like a cinema."), "workspace", change(1))
+    assert draft["draft"] == 1 and not draft["live"]
+    publish = {"action":"publish", "number":1, "revision":2}
+    for verb in ("publish", "discard", "rollback"):
+        with pytest.raises(SiteError, match="委托不符"):
+            await from_qq(member("首页的图再大一点", 2), "workspace", {**publish,"action":verb})
+    result = await from_qq(member("就定这一稿，让所有人都能看到了", 3, intent="publish"),
+                           "workspace", publish)
+    assert result["live"] == 1 and not result["draft"]
+
+
+@pytest.mark.asyncio
+async def test_image_budget_checked_before_coder_and_handles_replacements(store, monkeypatch):
+    store.apply(GROUP, SETUP)
+    image = b"\x89PNG\r\n\x1a\n" + bytes(7*1024**2)
+    edits = [{"path":"index.html","content":"<p>ok</p>"},{"path":"img.png","asset_ref":"a"}]
+    store.apply(GROUP, {"action":"edit","revision":1,"edits":edits}, get_image=lambda _:image)
+    generate = AsyncMock(return_value={"summary":"换图","edits":[]})
+    monkeypatch.setattr(site_coder, "request", generate)
+    values = {"action":"code","revision":2,"edits":[{"path":"other.png","asset_ref":"b"}]}
+    args = (store, GROUP, values, "调整画廊", lambda _:image, "50001", "r")
+    with pytest.raises(SiteError, match="12 MiB"):
+        await site_coder.prepare(*args)
+    generate.assert_not_awaited()
+    values["edits"][0]["path"] = "img.png"
+    await site_coder.prepare(*args)
+    generate.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -188,13 +314,13 @@ async def test_ordinary_member_auto_publishes_incremental_edits_and_preview(stor
     result = await from_qq(user, "workspace", change(1))
     assert result["live"] == 1 and result["public_url"] in user.query._group_site_notice
     edited = dict(action="edit", revision=2, edits=[{"path":"index.html", "find":"你好", "replace":"新标题"}])
-    draft = await from_qq(member("网站标题改一下，先预览，别发布", 2), "workspace", edited)
+    draft = await from_qq(member("网站标题改一下，先预览，别发布", 2, preview=True), "workspace", edited)
     assert draft["draft"] == 2 and "你好" in html(store.page(host=DOMAIN))
     edited["edits"][0].update(find="新标题", replace="最终标题")
     live = await from_qq(member("网站标题改成最终标题", 3), "workspace", {**edited,"revision":3})
     assert not live["draft"] and "最终标题" in html(store.page(host=DOMAIN))
     with pytest.raises(SiteError):
-        await from_qq(member("别发布网站", 4), "workspace", {"action":"publish","number":1,"revision":4})
+        await from_qq(member("别发布网站", 4, intent="none"), "workspace", {"action":"publish","number":1,"revision":4})
     with pytest.raises(SiteError):
         await from_qq(user, "workspace", {"action":"inspect","group_id":"30002"})
     user.query._qq_message_recalled = True

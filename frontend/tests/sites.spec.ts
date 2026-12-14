@@ -109,3 +109,19 @@ test("group sites go from a private draft to a real public page and back", async
   ).not.toBeChecked();
   await outsider.close();
 });
+
+test("a custom domain reports DNS progress and a public landing page before publication", async ({ page }) => {
+  await page.goto("/#token=offline-console-test");
+  await page.getByRole("link", { name: "群网站" }).click();
+  await page.getByLabel("选择网站所属群").selectOption("30002");
+  await page.getByRole("switch", { name: /开启群网站/ }).click({ force: true });
+  await expect(page.getByText(/A 记录指向 203\.0\.113\.8/)).toBeVisible();
+  await page.getByPlaceholder("club.example.org").fill("new.example.org");
+  const save = page.getByRole("button", { name: "保存网站设置" });
+  await save.click();
+  await expect(page.getByText(/正在检查域名/)).toBeVisible();
+  await page.getByPlaceholder("club.example.org").fill("club.example.org");
+  await save.click();
+  await expect(page.getByRole("link", { name: /HTTPS 已就绪/ })).toHaveAttribute("href", "https://club.example.org/");
+  await expect(page.getByText(/访客只看到内置示例页/)).toBeVisible();
+});

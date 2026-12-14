@@ -1,0 +1,10 @@
+[Unit]
+Description=Synchronize QunLing group website domains
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=30s
+AccuracySec=3s
+
+[Install]
+WantedBy=timers.target

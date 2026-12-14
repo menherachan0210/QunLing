@@ -624,7 +624,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._reject_post(415, {"error": "需要 JSON 请求。"})
         try:
             size = int(self.headers.get("Content-Length", ""))
-            maximum = 384 * 1024 if self.path in {"/api/preview", "/api/sites"} else (256 * 1024 if self.path in {"/api/proactive", "/api/memory"} else 16 * 1024)
+            maximum = {"/api/sites": 2048, "/api/preview": 384, "/api/proactive": 256,
+                       "/api/memory": 256}.get(self.path, 16) * 1024
             if not 0 < size <= maximum:
                 return self._reject_post(413, {"error": "请求过大。"})
             self.connection.settimeout(10)
@@ -662,8 +663,11 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/memory":
                 return self._send(200, self.server.manager.console_memory(body))
             elif self.path == "/api/sites":
+                from bootstrap.site_http import domain_status
                 if not isinstance(body, dict) or body.get("action") == "resource":
                     return self._send(400, {"error": "请求格式无效。"})
+                if body.get("action") == "domain_status" and isinstance(body.get("host"), str):
+                    return self._send(200, domain_status(self.server.manager.state, body["host"]))
                 if body.get("action") == "starter":
                     from bootstrap.site_demo import starter
                     body = starter(body)
@@ -671,8 +675,7 @@ class Handler(BaseHTTPRequestHandler):
                     **body, "origin": self.server.access.origin, "console": False,
                 })
                 if "revision" in result:
-                    hosts = self.server.manager.state.read("site-hosts.json", [])
-                    result["hosts"] = hosts if isinstance(hosts, list) else []
+                    result.update(domain_status(self.server.manager.state, result.get("host")))
                 return self._send(200, result)
             elif self.path == "/api/qr/refresh":
                 self.server.manager.refresh_qr()

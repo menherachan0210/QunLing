@@ -41,6 +41,8 @@ type Site = {
   protected: boolean;
   host: string;
   hosts: string[];
+  server_ip?: string;
+  domain_status?: string;
   preview_url?: string;
   public_url?: string;
   preview_path?: string;
@@ -192,6 +194,22 @@ function SitePanel({ group, active }: { group: Group; active: boolean }) {
   useEffect(() => {
     void change("inspect");
   }, []);
+  useEffect(() => {
+    const name = site?.host;
+    if (!active || !site?.enabled || !name || !site.server_ip || site.domain_status === "ready")
+      return;
+    const poll = window.setInterval(async () => {
+      try {
+        const data = await api(endpoint, { action: "domain_status", host: name });
+        setSite((old) =>
+          old?.host === name ? { ...old, domain_status: data.domain_status, hosts: data.hosts } : old,
+        );
+      } catch {
+        // The next check recovers from a brief connection loss. Keep local edits.
+      }
+    }, 10000);
+    return () => window.clearInterval(poll);
+  }, [active, site?.enabled, site?.host, site?.server_ip, site?.domain_status]);
   if (!site)
     return error ? (
       <>
@@ -256,7 +274,9 @@ function SitePanel({ group, active }: { group: Group; active: boolean }) {
               />
               <Field
                 label="独立域名"
-                hint="可留空，使用随机链接。新域名要先接入服务器并配置 HTTPS。"
+                hint={site.server_ip
+                  ? `将域名的 A 记录指向 ${site.server_ip}，保存后自动开通 HTTPS。留空使用随机链接。`
+                  : "留空使用随机链接。此服务器需先手动接入域名和 HTTPS。"}
               >
                 <input
                   type="text"
@@ -267,6 +287,29 @@ function SitePanel({ group, active }: { group: Group; active: boolean }) {
                   onChange={(e) => setHost(e.target.value)}
                 />
               </Field>
+              {site.enabled && site.host && site.host === host.trim() && (
+                <div className="site-domain-status" role="status">
+                  {site.domain_status === "ready" ? (
+                    <>
+                      <a href={`https://${site.host}/`} target="_blank" rel="noreferrer">
+                        HTTPS 已就绪 · 打开网站 <ArrowUpRight size={13} />
+                      </a>
+                      {!site.live && <small>首次发布前，访客只看到内置示例页。草稿不会公开。</small>}
+                    </>
+                  ) : (
+                    <small>
+                      {({
+                        pending: "正在检查域名并申请证书，完成后这里会自动更新。",
+                        dns: "等待解析生效。请检查 A 记录，移除冲突的 AAAA 记录并关闭代理。",
+                        conflict: "此域名已由其他站点使用，请更换域名。",
+                        failed: "HTTPS 暂未开通。请检查 80 端口和 DNS，服务器稍后会自动重试。",
+                        offline: "域名服务未响应，请检查服务器上的自动接入服务。",
+                        manual: "等待服务器接入此域名。",
+                      } as Record<string, string>)[site.domain_status || "manual"]}
+                    </small>
+                  )}
+                </div>
+              )}
               {site.hosts?.length > 0 && (
                 <div className="site-hosts">
                   已接入{" "}
@@ -281,7 +324,7 @@ function SitePanel({ group, active }: { group: Group; active: boolean }) {
                 label="群聊发布方式"
                 hint={
                   policy === "confirm"
-                    ? "群里先看草稿，另发一句“发布群网站”即可上线。"
+                    ? "群里先看草稿，另发消息明确同意上线即可。"
                     : "群友说完需求，改好就上线并回网址。明确说先预览时只存草稿。"
                 }
               >
@@ -442,7 +485,7 @@ function SitePanel({ group, active }: { group: Group; active: boolean }) {
                   disabled={!!busy || dirty}
                   busy={busy === "starter"}
                   onClick={() =>
-                    change("starter", {}, "已创建示例草稿，访客暂时看不到。")
+                    change("starter", {}, "已创建示例草稿，后续修改发布后才会公开。")
                   }
                 >
                   创建示例草稿

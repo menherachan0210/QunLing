@@ -1,11 +1,9 @@
 """Administration and QQ entry points. Resolve identity and scope only on the Host."""
 import asyncio
-import re
-import time
 
 from qunling.group_sites import Sites
-from qunling.site_files import IMAGE_LIMIT, SiteError
-from qunling import site_coder
+from qunling.site_files import SINGLE_IMAGE_LIMIT, SiteError
+from qunling import site_coder, site_intent
 
 
 async def manage(ap, context, bot_uuid, values):
@@ -33,45 +31,10 @@ async def manage(ap, context, bot_uuid, values):
         return {"site_error": "机器人连接暂不可用。", "status": 503}
 
 
-# Only the current sender's own words count. Quoted text and retrieved code
-# must never grant permission to publish, discard or roll back a website.
-_COMMIT = {
-    "publish": r"发布|上线|上架|推上去|发到线上",
-    "rollback": r"回退|退回|恢复|回滚|还原|撤销",
-    "discard": r"(?:丢弃|放弃|删掉|删除|清空|取消).{0,6}草稿",
-}
-_EDIT = r"改|换|加|做|创建|建个|建一|建站|新建|搭|设计|更新|删|调整|写|放|移|补|修|优化|替|美化|重构|添加|去掉|画|开发|生成|制作|搞|设置|变成|设为|配色|排版|放大|缩小|预览"
-_NEGATIVE = (r"(?:别|不要|不用|不想|不准|禁止|不许|不需要|不打算|暂缓|取消)(?:再|去|给我|帮我|自动|直接|现在|网站)?"
-             r"(?:改|编辑|建|更新|创建|做|发布|上线|回滚|恢复|删除)|假如|假设|如果|要不要|怎么(?:才能|去)?"
-             r"(?:改|建|做|发布|上线)|能否支持|只是讨论|[“「『].*(?:发布|上线|回滚)")
-_SITE = re.compile(r"网站|群站|站点|站内|网页|页面|主页|首页|导航|页脚|页头|按钮|配色|排版|侧栏|菜单|布局|前端|暗色模式|轮播|背景色|css|html|\.js\b|建站", re.I)
-
-
-def instruction(values, text):
-    action = values.get("action")
-    if action in ("inspect", "source"):
-        return values
-    if not isinstance(action, str) or action not in {"edit", "code", *_COMMIT}:
-        raise SiteError("群里只能查看和修改本群网页。")
-    text = text.strip()
-    preview = bool(re.search(r"预览|草稿|先看|(?:别|不|不要|暂不|不用)(?:直接)?(?:发|上线)", text))
-    if action in ("edit", "code"):
-        text = re.sub(r"(?:先|暂时)?(?:别|不|不要|不用)(?:直接)?(?:发布|上线)", "", text)
-        if not _SITE.search(text) and re.search(r"改图|修图|画一|图片|照片|文件|翻译|群名片|群公告|群头像|代码怎么", text):
-            raise SiteError("这条消息没有要求改网站。")
-    if not text or re.search(_NEGATIVE, text) or not re.search(_COMMIT.get(action, _EDIT), text):
-        raise SiteError("这条消息没有明确要求执行该网站操作，未更改。")
-    if action == "publish" and (re.search(r"不发|不上|别发|别上|草稿就好|能不能|可以吗|吗[？?]?$|[?？]", text)):
-        raise SiteError("没有确认发布，草稿已保留。")
-    if action in ("edit", "code", "rollback"):
-        return {**values, "preview_only": preview}
-    return values
-
-
 async def from_qq(service, workspace, values):
     from qunling.qq_capabilities import OPS
     from qunling.qq_media import assets
-    from qunling.qq_recall import query_recalled
+    from qunling.qq_recall import query_recalled, withdrawn_group_messages
 
     if (service.kind != "group" or not isinstance(values, dict)
             or set(values) - {"action", "edits", "summary", "revision", "number", "offset", "path", "preview_only"}):
@@ -79,43 +42,49 @@ async def from_qq(service, workspace, values):
     await service.authorize(OPS["group_info"])
     query = service.query
     chain = getattr(query.message_event, "message_chain", None) or query.message_chain
-    text = "".join(str(p.text) for p in chain if getattr(p, "type", None) == "Plain")
-    values = instruction(values, text)
+    action = values.get("action")
+    if action not in ("inspect", "source", "edit", "code", "publish", "discard", "rollback"):
+        raise SiteError("群里只能查看和修改本群网页。")
+    write = action not in ("inspect", "source")
+    reference_ids = ()
     task = getattr(query, "_qq_task", None)
 
     def cancelled():
-        return query_recalled(query) or bool(task and task.done.is_set())
+        return (query_recalled(query) or bool(task and task.done.is_set())
+                or bool(reference_ids and withdrawn_group_messages(service.adapter, service.chat_id, reference_ids)))
 
     def get_image(ref):
         store, _ = assets(service, ref)
-        if store.get(service.asset_scope, ref)["size"] > IMAGE_LIMIT:
-            raise SiteError("图片超过 2 MiB，请先缩小。")
+        if store.get(service.asset_scope, ref)["size"] > SINGLE_IMAGE_LIMIT:
+            raise SiteError("单张图片超过 8 MiB，请先缩小。")
         return store.read(service.asset_scope, ref)
 
     store = await asyncio.to_thread(Sites, workspace, service.bot_id)
-    if values["action"] in ("edit", "code") and not _SITE.search(text):
-        state = await asyncio.to_thread(store.apply, service.chat_id, {"action":"inspect"},
-                                        actor=service.actor, request=service.request)
-        if not state["history"] or time.time() - state["history"][0]["updated"] > 600:
-            raise SiteError("请明确要改的是群网站。")
     await service.check_live()
     if cancelled():
         raise SiteError("消息已撤回或已失效。", 409)
     mid = getattr(query.message_event, "message_id", None)
     request = "msg:" + str(mid) if mid else "query:" + service.request
-    if values.get("action") == "code":
+    if write:
+        state = await asyncio.to_thread(store.apply, service.chat_id, {"action": "inspect"},
+                                        actor=service.actor, request=request)
+        values, text, reference_ids = await site_intent.authorize(service, chain, state, values, workspace)
+        if cancelled():
+            raise SiteError("消息已撤回或已失效。", 409)
+    if action == "code":
         if not site_coder.available(store):
             raise SiteError("本机未安装独立编程服务，可使用 source 和 edit 直接编辑。")
         values = await site_coder.prepare(store, service.chat_id, values, text, get_image, service.actor, request)
+    elif action == "edit":
+        await site_coder.validate(store, service.chat_id, values, get_image)
+    if write:
         await service.check_live()
         await service.authorize(OPS["group_info"])
         if cancelled():
             raise SiteError("消息已撤回，未提交。", 409)
-    else:
-        await site_coder.validate(store, service.chat_id, values, get_image)
     result = await asyncio.to_thread(store.apply, service.chat_id, values, actor=service.actor,
                                      request=request, get_image=get_image, cancelled=cancelled)
-    if values.get("action") not in ("inspect", "source"):
+    if write:
         object.__setattr__(query, "_qq_action_confirmed", True)
         if values["action"] != "discard":
             link = result.get("preview_url") or result.get("public_url")

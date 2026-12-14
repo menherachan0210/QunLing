@@ -2,18 +2,34 @@
 import asyncio
 import json
 
-from qunling.site_files import SiteError
+from qunling.site_files import FILE_LIMIT, IMPORT_LIMIT, NAME, SiteError, check_images, checked_image
 
 
 def available(store):
     return (store.path.parent / "site-coder" / "worker.sock").is_socket()
 
 
+def checked_response(result):
+    if isinstance(result, dict) and result.get("checked") is True:
+        return result
+    # Never forward compiler diagnostics, provider text or generated code to QQ.
+    code = result.get("code") if isinstance(result, dict) else None
+    if code == "busy":
+        raise SiteError("编程服务正在处理另一项任务，本次未提交。可以稍后接着做。", 503)
+    if code == "timeout":
+        raise SiteError("网页生成或检查超时，本次未提交。下次可先完成主要改动，复用已有素材。", 504)
+    if code == "validation":
+        raise SiteError("网页代码未通过检查，本次未提交。需调整代码后再试。", 409)
+    if code == "generation":
+        raise SiteError("网页代码生成失败，本次未提交。可稍后重试或用 source 和 edit 直接编辑。", 503)
+    raise SiteError("编程服务未返回检查通过的结果，本次没有提交。", 409)
+
+
 async def request(store, payload):
     path = store.path.parent / "site-coder" / "worker.sock"
     try:
         async with asyncio.timeout(130):
-            reader, writer = await asyncio.open_unix_connection(str(path), limit=1024 * 1024)
+            reader, writer = await asyncio.open_unix_connection(str(path), limit=4 * 1024 * 1024)
             try:
                 writer.write(json.dumps(payload, ensure_ascii=False).encode() + b"\n")
                 await writer.drain()
@@ -21,11 +37,11 @@ async def request(store, payload):
             finally:
                 writer.close()
                 await writer.wait_closed()
+    except TimeoutError:
+        raise SiteError("等待编程服务超时，本次未提交。", 504) from None
     except (OSError, AttributeError, ValueError):
-        raise SiteError("编程服务无法连接或等待超时，本次没有修改。", 503) from None
-    if not isinstance(result, dict) or result.get("checked") is not True:
-        raise SiteError("编程服务忙或检查未通过，本次没有提交。", 409)
-    return result
+        raise SiteError("编程服务连接或响应异常，本次未提交。", 503) from None
+    return checked_response(result)
 
 
 async def validate(store, group, values, get_image=None):
@@ -47,15 +63,19 @@ async def prepare(store, group, values, task, get_image, actor, message):
         files = snapshot["files"]
     images = set(state["files"]) - files.keys()
     media = values.get("edits", [])
-    if not isinstance(media, list) or len(media) > 8:
-        raise SiteError("每次最多添加 8 张图片。")
-    from qunling.site_files import NAME
+    if not isinstance(media, list) or len(media) > IMPORT_LIMIT:
+        raise SiteError("每次最多添加 16 张图片。")
+    sizes = dict(state["image_sizes"])
     for item in media:
         if (not isinstance(item, dict) or set(item) != {"path", "asset_ref"}
                 or not isinstance(item["path"], str) or not NAME.fullmatch(item["path"])
                 or not item["path"].endswith((".png", ".jpg", ".jpeg", ".webp", ".gif"))):
             raise SiteError("编程时只需要附带图片路径和素材引用。")
-        await asyncio.to_thread(get_image, item["asset_ref"])
+        raw = await asyncio.to_thread(get_image, item["asset_ref"])
+        sizes[item["path"]] = len(checked_image(item["path"], raw))
         images.add(item["path"])
+    check_images(sizes)
+    if len(files) + len(images) > FILE_LIMIT:
+        raise SiteError("每站最多 64 个文件。")
     proposal = await request(store, {"files": files, "images": sorted(images), "task": task[:6000]})
     return {**values, "action": "edit", "edits": media + proposal["edits"], "summary": proposal["summary"]}

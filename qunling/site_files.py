@@ -14,10 +14,12 @@ class SiteError(ValueError):
         self.status = status
 
 
-SOURCE_LIMIT = 192 * 1024
-IMAGE_LIMIT = 2 * 1024 * 1024
-PAGE_LIMIT = 4 * 1024 * 1024
-FILE_LIMIT = 32
+SOURCE_LIMIT = 512 * 1024
+SINGLE_IMAGE_LIMIT = 8 * 1024 * 1024
+IMAGE_LIMIT = 12 * 1024 * 1024
+PAGE_LIMIT = 20 * 1024 * 1024
+FILE_LIMIT = 64
+IMPORT_LIMIT = 16
 NAME = re.compile(r"(?:[a-zA-Z0-9_-]{1,32}/){0,5}[a-zA-Z0-9_-]{1,64}\.(?:html|css|js|jpg|jpeg|png|gif|webp)")
 MIME = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png",
         "gif": "image/gif", "webp": "image/webp", "js": "text/javascript", "css": "text/css"}
@@ -28,13 +30,25 @@ def encoded(raw):
     return base64.b64encode(raw).decode("ascii")
 
 
+def check_images(sizes):
+    if any(size > SINGLE_IMAGE_LIMIT for size in sizes.values()):
+        raise SiteError("单张图片超过 8 MiB，请先压缩这张图片。")
+    if sum(sizes.values()) > IMAGE_LIMIT:
+        raise SiteError("单版图片总量超过 12 MiB，请压缩或替换部分素材。")
+
+
 def check_size(files):
     if len(files) > FILE_LIMIT:
-        raise SiteError("每站最多 32 个文件。")
+        raise SiteError("每站最多 64 个文件。")
     if sum(len(v.encode("utf-8")) for v in files.values() if isinstance(v, str)) > SOURCE_LIMIT:
-        raise SiteError("源码总量不能超过 192 KiB。")
-    if sum(len(v) for v in files.values() if isinstance(v, bytes)) > IMAGE_LIMIT:
-        raise SiteError("单版图片总量不能超过 2 MiB。")
+        raise SiteError("源码总量不能超过 512 KiB。")
+    check_images({k: len(v) for k, v in files.items() if isinstance(v, bytes)})
+
+
+def checked_image(path, raw):
+    if MIME.get(image_name(raw).split(".")[-1]) != MIME[path.split(".")[-1]]:
+        raise SiteError("图片内容与扩展名不符。")
+    return raw
 
 
 def amend(previous, edits, get_image=None):
@@ -59,10 +73,7 @@ def amend(previous, edits, get_image=None):
             else:
                 raise SiteError("源码修改需要完整内容或唯一的 find / replace 片段。")
         elif fields == {"asset_ref"} and get_image:
-            raw = get_image(item["asset_ref"])
-            if MIME.get(image_name(raw).split(".")[-1]) != MIME[path.split(".")[-1]]:
-                raise SiteError("图片内容与扩展名不符。")
-            files[path] = raw
+            files[path] = checked_image(path, get_image(item["asset_ref"]))
         else:
             raise SiteError("图片须通过本次 QQ 会话可见的素材引用导入。")
         check_size(files)
@@ -90,7 +101,7 @@ class Page(HTMLParser):
     def add(self, value):
         self.remaining -= len(value.encode())
         if self.remaining < 0:
-            raise SiteError("展开后的页面超过 4 MiB，请减少重复素材。")
+            raise SiteError("展开后的页面总量超过 20 MiB，请减少重复引用或压缩素材。")
         self.parts.append(value)
 
     def local(self, path, relative_to):

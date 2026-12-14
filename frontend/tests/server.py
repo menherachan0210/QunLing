@@ -21,6 +21,8 @@ class Manager:
     secrets = {'setup_token': 'offline-console-test'}
     def __init__(self, root):
         self.state = State(root)
+        self.state.write({"address": "203.0.113.8", "updated": time.time(),
+                          "hosts": {"club.example.org": "ready"}}, "site-domains.json")
         self.lock = threading.RLock()
         self.pending = None
         self.update_inflight = False

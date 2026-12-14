@@ -55,6 +55,8 @@ def _tool_lane(name, source, parameters):
     if name in _NETWORK_TOOLS:
         return "network"
     if isinstance(parameters, dict):
+        if name == "group_site" and parameters.get("action") in ("inspect", "source"):
+            return "quick"
         if name == "qq_action":
             from qunling.qq_capabilities import OPS
             operation = OPS.get(parameters.get("operation")) if isinstance(parameters.get("operation"), str) else None

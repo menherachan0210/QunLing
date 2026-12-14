@@ -263,3 +263,18 @@
     min-width: 0;
   }
 }
+.site-domain-status {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.site-domain-status a {
+  color: #247459;
+  font-weight: 600;
+}
+.site-domain-status small {
+  color: #606b68;
+  font-size: 12px;
+}
