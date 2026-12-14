@@ -1,0 +1,303 @@
+"""Transactional group-owned sites. Only the Host opens this database."""
+from __future__ import annotations
+
+from contextlib import closing
+import hashlib
+import hmac
+import io
+import json
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import time
+from urllib.parse import urlsplit
+import zipfile
+
+from qunling.assets import data_root
+from qunling.site_files import SiteError, amend, encoded, render_pages
+
+HISTORY = 20
+SITE_BYTES = 24 * 1024 * 1024
+TOTAL_BYTES = 256 * 1024 * 1024
+TOKEN = re.compile("[a-f0-9]{40}")
+DOMAIN = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
+
+
+def host_name(name):
+    if not isinstance(name, str):
+        raise SiteError("请填写独立域名。")
+    name = name.strip().lower()
+    if name and (not DOMAIN.fullmatch(name) or name.endswith((".localhost", ".local"))):
+        raise SiteError("请填写完整域名，不含协议、端口和路径。")
+    return name
+
+
+def token():
+    return secrets.token_hex(20)
+
+
+def password_hash(value, salt):
+    return hashlib.pbkdf2_hmac("sha256", value.encode(), salt.encode(), 600_000).hex()
+
+
+def restore_files(db, key, version):
+    if not version:
+        return {}
+    files = json.loads(version["source"])
+    for name, sha in json.loads(version["images"]).items():
+        files[name] = db.execute("SELECT data FROM media WHERE site=? AND sha=?", (key, sha)).fetchone()[0]
+    return files
+
+
+def pack(files):
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+        for path, content in files.items():
+            archive.writestr(path, content)
+    return encoded(output.getvalue())
+
+
+def settings(site, values, origin):
+    enabled = values.get("enabled")
+    policy = values.get("policy")
+    host = host_name(values.get("host", ""))
+    if type(enabled) is not bool or policy not in ("confirm", "auto"):
+        raise SiteError("请选择开关和发布方式。")
+    if host and host == urlsplit(origin).hostname:
+        raise SiteError("群网站需要独立于管理台的域名。")
+    if "password" in values:
+        password = values["password"]
+        if not isinstance(password, str) or password and not 8 <= len(password) <= 96:
+            raise SiteError("访问密码需要 8 至 96 个字符。")
+        site["salt"] = token() if password else ""
+        site["password"] = password_hash(password, site["salt"]) if password else ""
+    if not enabled or site["host"] != host or values.get("rotate") is True:
+        site.update(public=token(), preview=token())
+    site.update(enabled=enabled, policy=policy, host=host, origin=origin)
+
+
+class Sites:
+    def __init__(self, workspace, bot, root=None):
+        if not workspace or not bot:
+            raise SiteError("无法确定工作区或机器人。", 403)
+        self.tenant = hashlib.sha256(json.dumps([str(workspace), str(bot)]).encode()).hexdigest()
+        self.path = Path(root or data_root()) / "group-sites.sqlite3"
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(self.connect()) as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS sites (
+                    site TEXT PRIMARY KEY, tenant TEXT NOT NULL, host TEXT UNIQUE,
+                    public TEXT UNIQUE, preview TEXT UNIQUE, state TEXT NOT NULL, views INTEGER DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS versions (
+                    site TEXT, number INTEGER, author TEXT, updated REAL, summary TEXT,
+                    source TEXT, images TEXT, released REAL, PRIMARY KEY(site,number));
+                CREATE TABLE IF NOT EXISTS media (
+                    site TEXT, sha TEXT, data BLOB, PRIMARY KEY(site,sha));
+                CREATE TABLE IF NOT EXISTS receipts (
+                    site TEXT, request TEXT, updated REAL, PRIMARY KEY(site,request));
+            """)
+
+    def connect(self):
+        db = sqlite3.connect(self.path, timeout=5)
+        db.row_factory = sqlite3.Row
+        # Hard ceiling even if multiple tenants fill their entire history.
+        page = db.execute("PRAGMA page_size").fetchone()[0]
+        db.execute(f"PRAGMA max_page_count={TOTAL_BYTES // page}")
+        return db
+
+    def candidate(self, group, values, get_image):
+        """Prepare syntax checks without holding a write lock during RPC."""
+        if not isinstance(group, str) or not re.fullmatch("[1-9][0-9]{3,19}", group):
+            raise SiteError("群号无效。")
+        key = self.tenant + ":" + group
+        with closing(self.connect()) as db:
+            db.execute("BEGIN")
+            row = db.execute("SELECT state FROM sites WHERE site=?", (key,)).fetchone()
+            site = json.loads(row["state"]) if row else {}
+            if not site.get("enabled") or site["revision"] != values.get("revision"):
+                raise SiteError("网站已变化或未开启，请刷新后再修改。", 409)
+            number = site["draft"] or site["live"]
+            version = db.execute("SELECT * FROM versions WHERE site=? AND number=?", (key, number)).fetchone()
+            previous = restore_files(db, key, version)
+        return amend(previous, values.get("edits"), get_image)
+
+    def page(self, *, host="", link="", password="", console=False):
+        """Lookup by exact virtual host or unguessable link, never by a QQ ID."""
+        host = host_name(host)
+        if link and (not isinstance(link, str) or not TOKEN.fullmatch(link)) or not link and not host:
+            raise SiteError("页面不存在。", 404)
+        with closing(self.connect()) as db:
+            db.execute("BEGIN")
+            if link:
+                row = db.execute("SELECT * FROM sites WHERE tenant=? AND (public=? OR preview=?)",
+                                 (self.tenant, link, link)).fetchone()
+            else:
+                row = db.execute("SELECT * FROM sites WHERE tenant=? AND host=?", (self.tenant, host)).fetchone()
+            if not row or not console and (row["host"] or "") != host:
+                raise SiteError("页面不存在。", 404)
+            state = json.loads(row["state"])
+            number = state["draft"] if link == row["preview"] else state["live"]
+            if not state["enabled"] or not number:
+                raise SiteError("页面不存在。", 404)
+            if not console and state["password"]:
+                if not password or not isinstance(password, str) or len(password) > 96:
+                    return {"locked": True}
+                if not hmac.compare_digest(password_hash(password, state["salt"]), state["password"]):
+                    return {"locked": True}
+            version = db.execute("SELECT source,images FROM versions WHERE site=? AND number=?",
+                                 (row["site"], number)).fetchone()
+            files = restore_files(db, row["site"], version)
+            db.commit()
+            pages = render_pages(files)
+            if not console:
+                with db:
+                    db.execute("UPDATE sites SET views=views+1 WHERE site=?", (row["site"],))
+            return {"pages": pages, "draft": number != state["live"]}
+
+    def apply(self, group, values, *, actor="console", request="", origin="", get_image=None, cancelled=None):
+        if not isinstance(group, str) or not re.fullmatch("[1-9][0-9]{3,19}", group) or not isinstance(values, dict):
+            raise SiteError("请选择有效的群。")
+        key = self.tenant + ":" + group
+        admin = actor == "console"
+        action = values.get("action")
+        writable = action in ("save", "edit", "publish", "rollback", "discard")
+        if not admin and (action in ("save", "export") or not actor or not request):
+            raise SiteError("这个操作只能在管理台执行。", 403)
+        try:
+            with closing(self.connect()) as db, db:
+                db.execute("BEGIN IMMEDIATE" if writable else "BEGIN")
+                result = self._apply(db, key, values, actor, request, origin, get_image)
+                if writable and cancelled and cancelled():
+                    raise SiteError("消息已撤回或本轮已结束，修改未提交。", 409)
+                return result
+        except sqlite3.IntegrityError:
+            raise SiteError("此域名已被其他群网站使用。", 409) from None
+        except sqlite3.OperationalError:
+            raise SiteError("网站存储空间不足或正在使用，请稍后刷新。", 503) from None
+
+    def _apply(self, db, key, values, actor, request, origin, get_image):
+        action = values.get("action")
+        admin = actor == "console"
+        row = db.execute("SELECT * FROM sites WHERE site=?", (key,)).fetchone()
+        site = json.loads(row["state"]) if row else dict(
+            revision=0, enabled=False, host="", origin="", policy="auto", salt="", password="",
+            public=token(), preview=token(), live=0, draft=0, count=0, updated=0)
+        if not site["enabled"] and not admin:
+            raise SiteError("本群还没开启群网站。", 403)
+
+        def lookup(number):
+            if type(number) is not int or number <= 0 or number > site["count"]:
+                raise SiteError("版本不存在。", 404)
+            result = db.execute("SELECT * FROM versions WHERE site=? AND number=?", (key, number)).fetchone()
+            if not result:
+                raise SiteError("该版本已过期，请刷新。", 409)
+            return result
+
+        current = site["draft"] or site["live"]
+        if action in ("source", "export"):
+            version = lookup(values.get("number", current))
+            if action == "export":
+                return {"zip": pack(restore_files(db, key, version))}
+            source = json.loads(version["source"])
+            if admin:
+                return {"files": source, "number": version["number"]}
+            name = values.get("path", "index.html")
+            offset = values.get("offset", 0)
+            if not isinstance(name, str) or name not in source or type(offset) is not int or not 0 <= offset <= len(source[name]):
+                raise SiteError("请选择版本内的源码文件及有效偏移。")
+            text = source[name]
+            return {"number": version["number"], "path": name, "content": text[offset:offset + 12000],
+                    "next_offset": offset + 12000 if len(text) > offset + 12000 else None, "revision": site["revision"]}
+
+        if action != "inspect":
+            if action != "save" and not site["enabled"]:
+                raise SiteError("请先为这个群开启网站。")
+            if request and db.execute("SELECT 1 FROM receipts WHERE site=? AND request=?", (key, request)).fetchone():
+                raise SiteError("本条消息已经提交过操作，请查看当前版本。", 409)
+            if type(values.get("revision")) is not int or values["revision"] != site["revision"]:
+                raise SiteError("网站已变化，请刷新核对，未覆盖其他人的修改。", 409)
+            now = time.time()
+            publish = not admin and site["policy"] == "auto" and values.get("preview_only", False) is False
+            if action == "save":
+                settings(site, values, origin)
+            elif action == "edit":
+                files = restore_files(db, key, lookup(current) if current else None)
+                files = amend(files, values.get("edits"), get_image)
+                text, images = {}, {}
+                for path, value in files.items():
+                    if isinstance(value, str):
+                        text[path] = value
+                    else:
+                        sha = hashlib.sha256(value).hexdigest()
+                        db.execute("INSERT OR IGNORE INTO media VALUES(?,?,?)", (key, sha, value))
+                        images[path] = sha
+                site["count"] += 1
+                number = site["count"]
+                summary = str(values.get("summary") or "更新页面")[:100]
+                db.execute("INSERT INTO versions VALUES (?,?,?,?,?,?,?,?)", (
+                    key, number, actor, now, summary, json.dumps(text, ensure_ascii=False),
+                    json.dumps(images), now if publish else None))
+                if publish:
+                    site.update(live=number, draft=0)
+                else:
+                    site["draft"] = number
+                site["preview"] = token()
+            elif action == "publish":
+                if not site["draft"] or values.get("number") != site["draft"]:
+                    raise SiteError("请核对要发布的草稿版本号。", 409)
+                site.update(live=site["draft"], draft=0, preview=token())
+                db.execute("UPDATE versions SET released=? WHERE site=? AND number=?", (now, key, site["live"]))
+            elif action == "discard":
+                if not site["draft"] or values.get("number") != site["draft"]:
+                    raise SiteError("没有对应的草稿。", 409)
+                site.update(draft=0, preview=token())
+            elif action == "rollback":
+                target = lookup(values.get("number"))
+                if target["number"] == site["live"]:
+                    raise SiteError("这已经是线上版本。")
+                if publish and target["released"]:
+                    site.update(live=target["number"], draft=0, preview=token())
+                else:
+                    site.update(draft=target["number"], preview=token())
+            else:
+                raise SiteError("不支持该网站操作。")
+            site.update(revision=site["revision"] + 1, updated=now)
+            db.execute("""INSERT INTO sites(site,tenant,host,public,preview,state) VALUES(?,?,?,?,?,?)
+                       ON CONFLICT(site) DO UPDATE SET host=excluded.host,public=excluded.public,
+                       preview=excluded.preview,state=excluded.state""",
+                       (key, self.tenant, site["host"] or None, site["public"], site["preview"], json.dumps(site)))
+            if request:
+                db.execute("DELETE FROM receipts WHERE site=? AND updated<?", (key, now - 86400))
+                db.execute("INSERT INTO receipts VALUES(?,?,?)", (key, request, now))
+            # Always retain live and draft, plus recent published snapshots ahead of old scratch edits.
+            db.execute("""DELETE FROM versions WHERE site=? AND number NOT IN (
+                       SELECT number FROM versions WHERE site=? ORDER BY number IN (?,?) DESC,
+                       released IS NOT NULL DESC, number DESC LIMIT ?)""",
+                       (key, key, site["draft"], site["live"], HISTORY))
+            db.execute("""DELETE FROM media WHERE site=? AND sha NOT IN (
+                       SELECT j.value FROM versions v,json_each(v.images) j WHERE v.site=?)""", (key, key))
+        used = db.execute("""SELECT COALESCE((SELECT sum(length(data)) FROM media WHERE site=?),0)
+                            + COALESCE((SELECT sum(length(CAST(source AS BLOB))) FROM versions WHERE site=?),0)""",
+                          (key, key)).fetchone()[0]
+        if used > SITE_BYTES:
+            raise SiteError("本群历史版本和图片总量超过 24 MiB，请减少图片大小。")
+        history = [dict(r) for r in db.execute("""SELECT number,updated,author,summary,released FROM versions
+                                                 WHERE site=? ORDER BY number DESC""", (key,))]
+        current = site["draft"] or site["live"]
+        names = []
+        if current:
+            version = lookup(current)
+            names = list(json.loads(version["source"])) + list(json.loads(version["images"]))
+        result = {k: site[k] for k in ("revision", "enabled", "policy", "host", "draft", "live", "count", "updated")}
+        result.update(protected=bool(site["password"]), files=names, history=history,
+                      used=used, limit=SITE_BYTES, views=row["views"] if row else 0)
+        if site["enabled"]:
+            base = "https://" + site["host"] if site["host"] else site["origin"]
+            for field, pointer in (("preview", "draft"), ("public", "live")):
+                if site[pointer]:
+                    path = "/s/" + site[field] + "/"
+                    result[field + "_url"] = base + ("/" if field == "public" and site["host"] else path) if base or admin else ""
+                    if admin:
+                        result[field + "_path"] = path
+        return result

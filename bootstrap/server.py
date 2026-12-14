@@ -30,6 +30,7 @@ from bootstrap.update_client import REVISION, UpdateClient, UpdateError
 from bootstrap.capabilities import Checks
 from bootstrap.sessions import Sessions, cookie as session_cookie
 from bootstrap.access import Access
+from bootstrap.site_http import website
 
 ROOT = Path(__file__).resolve().parents[1]
 QQ_STATUS_TTL = 30
@@ -505,6 +506,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self):
+        if website(self):
+            return
         if not self._trusted_host():
             return self._send(403, {"error": "请使用已配置的管理网址访问。"})
         path = urlsplit(self.path).path
@@ -610,6 +613,8 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, {"error": "Not found"})
 
     def do_POST(self):
+        if website(self):
+            return
         if not self._trusted_host() or (self.path != "/api/session" and not self._authorized()):
             return self._reject_post(403, {"error": "未授权。"})
         origin = self.headers.get("Origin")
@@ -619,7 +624,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._reject_post(415, {"error": "需要 JSON 请求。"})
         try:
             size = int(self.headers.get("Content-Length", ""))
-            maximum = 384 * 1024 if self.path == "/api/preview" else (256 * 1024 if self.path in {"/api/proactive", "/api/memory"} else 16 * 1024)
+            maximum = 384 * 1024 if self.path in {"/api/preview", "/api/sites"} else (256 * 1024 if self.path in {"/api/proactive", "/api/memory"} else 16 * 1024)
             if not 0 < size <= maximum:
                 return self._reject_post(413, {"error": "请求过大。"})
             self.connection.settimeout(10)
@@ -656,6 +661,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, self.server.manager.clear_group_memory(body))
             elif self.path == "/api/memory":
                 return self._send(200, self.server.manager.console_memory(body))
+            elif self.path == "/api/sites":
+                if not isinstance(body, dict) or body.get("action") == "resource":
+                    return self._send(400, {"error": "请求格式无效。"})
+                if body.get("action") == "starter":
+                    from bootstrap.site_demo import starter
+                    body = starter(body)
+                result = console.sites(self.server.manager, {
+                    **body, "origin": self.server.access.origin, "console": False,
+                })
+                if "revision" in result:
+                    hosts = self.server.manager.state.read("site-hosts.json", [])
+                    result["hosts"] = hosts if isinstance(hosts, list) else []
+                return self._send(200, result)
             elif self.path == "/api/qr/refresh":
                 self.server.manager.refresh_qr()
             elif self.path == "/api/update/check":

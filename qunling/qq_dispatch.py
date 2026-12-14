@@ -896,6 +896,9 @@ async def _run_pipeline(ap, query, pipeline):
             journal.record(query, 'running')
             object.__setattr__(query, '_request_phase', 'running')
             await pipeline.run(query)
+        site_notice = getattr(query, "_group_site_notice", "")
+        if site_notice and not getattr(query, "_qq_delivery_attempted", False):
+            await service.once(task, "site_result", site_notice)
         if getattr(query, '_qq_reply_suppressed', False):
             journal.record(query, 'ended', status='processed', reason='member_reply_preference')
         elif query.variables.get("_monitoring_has_error") and not (getattr(query, "_qq_delivery_confirmed", False) or getattr(query, "_qq_action_confirmed", False)):

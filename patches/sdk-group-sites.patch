@@ -1,0 +1,20 @@
+--- a/.venv/Lib/site-packages/langbot_plugin/api/proxies/langbot_api.py
++++ b/.venv/Lib/site-packages/langbot_plugin/api/proxies/langbot_api.py
+@@ -147,5 +147,7 @@
+                     "action": action,
+                     "params": params or {},
+                 },
++                timeout=160 if action == "qunling_qq" and isinstance(params, dict)
++                and params.get("operation") == "group_site" else 15,
+             )
+         )["result"]
+--- a/.venv/Lib/site-packages/langbot_plugin/runtime/io/handlers/plugin.py
++++ b/.venv/Lib/site-packages/langbot_plugin/runtime/io/handlers/plugin.py
+@@ -370,5 +370,6 @@
+             return await forward_agent_action(
+                 PluginToRuntimeAction.CALL_PLATFORM_API,
+                 data,
+-                15,
++                155 if data.get("action") == "qunling_qq" and isinstance(data.get("params"), dict)
++                and data["params"].get("operation") == "group_site" else 15,
+             )

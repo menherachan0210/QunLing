@@ -1,0 +1,28 @@
+name: qunling-sites
+services:
+  coder:
+    image: python:3.12-slim
+    restart: unless-stopped
+    init: true
+    working_dir: /workspace
+    entrypoint: ["/usr/local/bin/python", "-B", "-u", "worker.py"]
+    read_only: true
+    user: "65534:65534"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: 192m
+    memswap_limit: 256m
+    cpus: 0.55
+    tmpfs:
+      - /tmp:rw,size=24m,noexec,nosuid,nodev,mode=1777
+    volumes:
+      - ./worker.py:/workspace/worker.py:ro
+      - ../../qunling:/workspace/qunling:ro
+      - ${SITE_TOOLS_DIR:?provide SITE_TOOLS_DIR}:/tools:ro
+      - ${SITE_PROVIDER_PATH:?provide SITE_PROVIDER_PATH}:/run/provider.json:ro
+      - ${SITE_SOCKET_DIR:?provide SITE_SOCKET_DIR}:/run/site:rw
+    logging:
+      options:
+        max-size: 2m
+        max-file: "2"

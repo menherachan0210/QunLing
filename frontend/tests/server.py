@@ -110,6 +110,18 @@ def knowledge_save(manager, values):
 
 server.console.preview=preview
 
+def sites(manager, values):
+    from qunling.group_sites import Sites, SiteError
+    store = Sites('offline', 'browser')
+    try:
+        if values['action'] == 'resource':
+            return store.page(**{k: values[k] for k in ('host','link','password','console')})
+        return store.apply(values['group_id'], values)
+    except SiteError as error:
+        raise ProactiveAPIError(str(error), error.status)
+
+server.console.sites=sites
+
 def voice_settings(manager, values=None, *, test=False):
     import io, wave, base64
     store = manager.voice_store

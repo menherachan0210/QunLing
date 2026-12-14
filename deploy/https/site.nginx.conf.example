@@ -1,0 +1,36 @@
+# Replace club.example.org everywhere. The host is dedicated to a single group.
+# Set up the HTTP block and issue a webroot certificate before enabling TLS.
+server {
+    listen 80;
+    server_name club.example.org;
+    access_log off;
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/lib/qunling-acme;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+    location / { return 308 https://club.example.org$request_uri; }
+}
+
+server {
+    listen 443 ssl;
+    server_name club.example.org;
+    ssl_certificate /etc/qunling-tls/live/qunling-site-club.example.org/fullchain.pem;
+    ssl_certificate_key /etc/qunling-tls/live/qunling-site-club.example.org/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    client_max_body_size 2k;
+    access_log off;
+    if ($host != club.example.org) { return 444; }
+
+    location ~ "^/(s/[a-f0-9]{40}/)?$" {
+        limit_except GET POST { deny all; }
+        proxy_pass http://127.0.0.1:5310;
+        proxy_set_header Host club.example.org;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+        proxy_hide_header Set-Cookie;
+        proxy_read_timeout 20s;
+    }
+    location / { return 404; }
+}

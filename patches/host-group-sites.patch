@@ -1,0 +1,36 @@
+--- a/src/langbot/pkg/api/http/controller/groups/platform/bots.py
++++ b/src/langbot/pkg/api/http/controller/groups/platform/bots.py
+@@ -386,3 +386,17 @@
+                 return self.http_status(400, 'invalid_preview', '试聊参数无效，请刷新后重试。')
+             except PermissionError:
+                 return self.http_status(403, 'forbidden', '无权试聊该机器人。')
++
++        @self.route(
++            '/<bot_uuid>/console/sites', methods=['POST'],
++            auth_type=group.AuthType.USER_TOKEN_OR_API_KEY, permission=Permission.RESOURCE_MANAGE,
++        )
++        async def console_sites(bot_uuid: str, request_context: RequestContext):
++            from qunling.site_host import manage
++            try:
++                result = await manage(self.ap, request_context, bot_uuid, await quart.request.get_json(silent=True))
++                return self.success(data=result)
++            except PermissionError:
++                return self.http_status(403, 'forbidden', '无权管理该机器人。')
++            except ValueError:
++                return self.http_status(400, 'invalid_site', '网站参数无效。')
+--- a/src/langbot/pkg/pipeline/respback/respback.py
++++ b/src/langbot/pkg/pipeline/respback/respback.py
+@@ -48,6 +48,12 @@
+         response_index = len(query.resp_message_chain) - 1
+         message_chain = query.resp_message_chain[-1]
+-
++
++        site_notice = getattr(query, '_group_site_notice', '')
++        if site_notice and site_notice.splitlines()[-1] not in str(message_chain):
++            message_chain = platform_message.MessageChain([platform_message.Plain(text=site_notice)])
++        if site_notice:
++            object.__setattr__(query, '_group_site_notice', '')
++
+         is_streaming_response = False
+         object.__setattr__(query, '_qq_delivery_attempted', True)
+         object.__setattr__(query, '_qq_delivery_confirmed', False)

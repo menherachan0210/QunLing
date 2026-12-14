@@ -17,6 +17,7 @@ import {
   ArrowRight,
   Command,
   MessageCircle,
+  Globe2,
 } from "lucide-react";
 import { api, client, useData, time, errorText } from "./api";
 import {
@@ -32,12 +33,14 @@ import {
   Section,
 } from "./ui";
 import { Groups } from "./pages/Groups";
+import { Sites } from "./pages/Sites";
 import { Models } from "./pages/Models";
 import { Records, Knowledge, System } from "./pages/Operations";
 import "./style.css";
 const pages = [
   ["overview", "总览", Activity],
   ["groups", "群聊与人格", MessagesSquare],
+  ["sites", "群网站", Globe2],
   ["models", "模型与能力", SlidersHorizontal],
   ["records", "任务与记录", ListChecks],
   ["knowledge", "资料与知识", Library],
@@ -414,9 +417,20 @@ function Console() {
               className={page === id ? "active" : ""}
               aria-current={page === id ? "page" : undefined}
               title={label}
+              aria-label={label}
             >
               <Icon size={18} />
-              <span>{label}</span>
+              <span
+                data-short={
+                  id === "sites"
+                    ? "网站"
+                    : id === "system"
+                      ? "设置"
+                      : label.slice(0, 2)
+                }
+              >
+                {label}
+              </span>
               {id === "groups" && <i />}
             </a>
           ))}
@@ -486,6 +500,8 @@ function Console() {
                 <Overview navigate={navigate} active={page === id} />
               ) : id === "groups" ? (
                 <Groups active={page === id} />
+              ) : id === "sites" ? (
+                <Sites active={page === id} />
               ) : id === "models" ? (
                 <Models active={page === id} />
               ) : id === "records" ? (

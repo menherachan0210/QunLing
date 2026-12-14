@@ -11,6 +11,14 @@ def tasks(manager, filters):
     return manager.api.call('GET', _path(manager).removesuffix('/proactive') + '/console/tasks?' + urlencode(parse_filters(filters)))
 
 
+def sites(manager, values):
+    from bootstrap.api import ProactiveAPIError
+    result = manager.api.call('POST', _path(manager).removesuffix('/proactive') + '/console/sites', values)
+    if result.get('site_error'):
+        raise ProactiveAPIError(result['site_error'], result['status'])
+    return result
+
+
 def memory(manager, values):
     validate(values)
     with manager.lock:

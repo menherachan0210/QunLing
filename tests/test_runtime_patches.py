@@ -345,7 +345,9 @@ def test_patch_allowlist_excludes_plugin_source_patches():
     assert ("host-model-media-budget.patch", "host", False) in patcher.PATCHES
     assert ("host-thinking-visibility.patch", "host", False) in patcher.PATCHES
     assert ("host-qq-display-mention.patch", "host", False) in patcher.PATCHES
-    assert len(names) == 51
+    assert ("host-group-sites.patch", "host", False) in patcher.PATCHES
+    assert ("sdk-group-sites.patch", "sdk", False) in patcher.PATCHES
+    assert len(names) == 53
     assert 'host-voice.patch' in names
     assert "host-qq-task-isolation.patch" in names
     assert "host-model-usage.patch" in names

@@ -1,0 +1,82 @@
+import { test, expect } from "@playwright/test";
+
+test("group sites go from a private draft to a real public page and back", async ({
+  page,
+  browser,
+}) => {
+  await page.goto("/#token=offline-console-test");
+  await page.getByRole("link", { name: "群网站" }).click();
+  await page.getByLabel("选择网站所属群").selectOption("30001");
+  await page.getByRole("switch", { name: /开启群网站/ }).click({ force: true });
+  const save = page.getByRole("button", { name: "保存网站设置" });
+  await save.click();
+  await page.getByRole("button", { name: "创建示例草稿" }).click();
+  const inner = page
+    .frameLocator('iframe[title="当前网站"]')
+    .frameLocator("iframe");
+  await expect(inner.locator("h1")).toContainText("今晚");
+  await inner.locator("button").click();
+  await expect(inner.locator("#movie")).toHaveText("末班电车");
+  const address = page.locator(".site-address a");
+  const draft = await address.getAttribute("href");
+  const outsider = await browser.newPage();
+  expect(
+    (await outsider.goto(new URL(draft!, page.url()).href))?.status(),
+  ).toBe(200);
+  await expect(outsider.frameLocator("iframe").locator("h1")).toBeVisible();
+  expect(
+    await outsider
+      .frameLocator("iframe")
+      .locator("h1")
+      .evaluate(() => {
+        try {
+          return window.parent.document.title;
+        } catch {
+          return "isolated";
+        }
+      }),
+  ).toBe("isolated");
+  await page.screenshot({ path: "../.local/sites-desktop.png" });
+  await page.getByRole("button", { name: "发布 v1" }).click();
+  await expect(page.getByText("已发布 v1", { exact: true })).toBeVisible();
+  expect((await outsider.reload())?.status()).toBe(404);
+  const live = new URL((await address.getAttribute("href"))!, page.url()).href;
+  await page.getByRole("button", { name: "查看源码" }).click();
+  const editor = page.getByLabel("源代码");
+  await editor.fill((await editor.inputValue()).replace("今晚，", "明晚，"));
+  await page.getByRole("button", { name: "保存为草稿" }).click();
+  await expect(inner.locator("h1")).toContainText("明晚");
+  await outsider.goto(live);
+  await expect(outsider.frameLocator("iframe").locator("h1")).toContainText(
+    "今晚",
+  );
+  await page.getByRole("button", { name: "发布 v2" }).click();
+  await page
+    .locator(".site-version")
+    .filter({ hasText: "v1" })
+    .getByRole("button", { name: "恢复" })
+    .click();
+  await expect(inner.locator("h1")).toContainText("今晚");
+  await page
+    .getByRole("switch", { name: /访问需要密码/ })
+    .click({ force: true });
+  await page.getByLabel("网页访问密码").fill("sample-password");
+  await save.click();
+  await expect(page.getByText("网站设置已保存")).toBeVisible();
+  await outsider.goto(live);
+  await outsider.locator("input").fill("sample-password");
+  await outsider.locator("button").click();
+  await expect(outsider.frameLocator("iframe").locator("h1")).toContainText(
+    "明晚",
+  );
+  await page.setViewportSize({ width: 375, height: 810 });
+  await page.screenshot({ path: "../.local/sites-mobile.png" });
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(375);
+  await page.getByLabel("选择网站所属群").selectOption("30002");
+  await expect(
+    page.getByRole("switch", { name: /开启群网站/ }),
+  ).not.toBeChecked();
+  await outsider.close();
+});

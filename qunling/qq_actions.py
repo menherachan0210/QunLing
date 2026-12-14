@@ -406,6 +406,9 @@ async def handle(handler, data, binding, identity):
         grant = getattr(getattr(query, "_qq_task", None), "continuation", None)
         if grant is not None and not grant.allow_actions and not continuation_allowed({"operation": params.get("operation"), "arguments": params.get("arguments", {})}):
             raise QQActionError("普通接话只能查询或进行轻量互动；管理和媒体发送需要实际操作请求。")
+        if params.get("operation") == "group_site":
+            from qunling.site_host import from_qq
+            return await from_qq(service, binding.workspace_uuid, params.get("arguments"))
         return await service.execute(params.get("operation"), params.get("arguments", {}))
     except ResourceBusy:
         return {"status": "error", "code": "capacity",

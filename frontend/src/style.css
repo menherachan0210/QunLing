@@ -2124,6 +2124,7 @@ tbody tr:hover {
     display: none;
   }
   .sidebar nav {
+    width: 100%;
     height: 100%;
     flex-direction: row;
     justify-content: space-around;
@@ -2444,7 +2445,11 @@ tbody tr:hover {
 
 @media (max-width: 620px) {
   .sidebar nav a span {
-    font-size: 10px;
+    font-size: 0;
+  }
+  .sidebar nav a span::after {
+    content: attr(data-short);
+    font-size: 11px;
   }
   .field > label {
     font-size: 13px;

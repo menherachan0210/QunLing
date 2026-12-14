@@ -67,6 +67,7 @@ PATCHES = (
     ("host-qq-task-isolation.patch", "host", False),
     ("host-voice.patch", "host", False),
     ("host-qq-display-mention.patch", "host", False),
+    ("host-group-sites.patch", "host", False),
     ("sdk-image-tool-timeout.patch", "sdk", False),
     ("sdk-dedicated-background.patch", "sdk", False),
     ("sdk-windows-dependency-temp.patch", "sdk", True),
@@ -77,6 +78,7 @@ PATCHES = (
     ("sdk-transport-recovery.patch", "sdk", False),
     ("sdk-message-memory.patch", "sdk", False),
     ("sdk-quote-text.patch", "sdk", False),
+    ("sdk-group-sites.patch", "sdk", False),
 )
 
 
