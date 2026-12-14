@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 import zipfile
 
 from qunling.assets import data_root
-from qunling.site_files import IMAGE_LIMIT, SiteError, amend, encoded, render_pages
+from qunling.site_files import IMAGE_LIMIT, NAME, SiteError, amend, bundle, encoded
 
 HISTORY = 20
 SITE_BYTES = 128 * 1024 * 1024
@@ -58,6 +58,35 @@ def pack(files):
     return encoded(output.getvalue())
 
 
+def build_pages(db, key, number):
+    """The caller's transaction publishes all files and the version pointer together."""
+    if number:
+        version = db.execute("SELECT source,images FROM versions WHERE site=? AND number=?",
+                             (key, number)).fetchone()
+        if not version:
+            raise SiteError("页面不存在。", 404)
+        files = restore_files(db, key, version)
+    else:
+        from bootstrap.site_demo import FILES
+        files = FILES
+    db.executemany("INSERT INTO site_pages VALUES(?,?,?,?)",
+                   ((key, number, path, content) for path, content in bundle(files)))
+
+
+def sync_pages(db, key, state):
+    active = set()
+    if state["enabled"]:
+        if state["live"] or state["host"]:
+            active.add(state["live"])
+        if state["draft"]:
+            active.add(state["draft"])
+    ready = {r[0] for r in db.execute("SELECT DISTINCT number FROM site_pages WHERE site=?", (key,))}
+    for number in ready - active:
+        db.execute("DELETE FROM site_pages WHERE site=? AND number=?", (key, number))
+    for number in active - ready:
+        build_pages(db, key, number)
+
+
 def settings(site, values, origin):
     enabled = values.get("enabled")
     policy = values.get("policy")
@@ -96,6 +125,9 @@ class Sites:
                     site TEXT, sha TEXT, data BLOB, PRIMARY KEY(site,sha));
                 CREATE TABLE IF NOT EXISTS receipts (
                     site TEXT, request TEXT, updated REAL, PRIMARY KEY(site,request));
+                CREATE TABLE IF NOT EXISTS site_pages (
+                    site TEXT, number INTEGER, path TEXT, html_gzip BLOB NOT NULL,
+                    PRIMARY KEY(site,number,path));
             """)
 
     def connect(self):
@@ -122,10 +154,11 @@ class Sites:
             previous = restore_files(db, key, version)
         return amend(previous, values.get("edits"), get_image)
 
-    def page(self, *, host="", link="", password="", console=False):
+    def page(self, *, host="", link="", password="", console=False, path="index.html"):
         """Lookup by exact virtual host or unguessable link, never by a QQ ID."""
         host = host_name(host)
-        if link and (not isinstance(link, str) or not TOKEN.fullmatch(link)) or not link and not host:
+        if (link and (not isinstance(link, str) or not TOKEN.fullmatch(link)) or not link and not host
+                or not isinstance(path, str) or not NAME.fullmatch(path) or not path.endswith(".html")):
             raise SiteError("页面不存在。", 404)
         with closing(self.connect()) as db:
             db.execute("BEGIN")
@@ -146,20 +179,24 @@ class Sites:
                     return {"locked": True}
                 if not hmac.compare_digest(password_hash(password, state["salt"]), state["password"]):
                     return {"locked": True}
-            if welcome:
-                # Never promote a draft or reveal its contents on the public domain.
-                from bootstrap.site_demo import FILES
-                files = FILES
-            else:
-                version = db.execute("SELECT source,images FROM versions WHERE site=? AND number=?",
-                                     (row["site"], number)).fetchone()
-                files = restore_files(db, row["site"], version)
+            # Older installations have versioned source without a published bundle.
+            key = row["site"]
+            if not db.execute("SELECT 1 FROM site_pages WHERE site=? AND number=?", (key, number)).fetchone():
+                db.rollback()
+                db.execute("BEGIN IMMEDIATE")
+                fresh = db.execute("SELECT state FROM sites WHERE site=?", (key,)).fetchone()
+                if not fresh or fresh["state"] != row["state"]:
+                    raise SiteError("网站已更新，请重新打开。", 409)
+                sync_pages(db, key, state)
+            document = db.execute("SELECT html_gzip FROM site_pages WHERE site=? AND number=? AND path=?",
+                                  (key, number, path)).fetchone()
+            if not document:
+                raise SiteError("页面不存在。", 404)
             db.commit()
-            pages = render_pages(files, display=True)
             if not console:
                 with db:
                     db.execute("UPDATE sites SET views=views+1 WHERE site=?", (row["site"],))
-            return {"pages": pages, "draft": number != state["live"]}
+            return {"html_gzip": encoded(document[0]), "draft": number != state["live"]}
 
     def apply(self, group, values, *, actor="console", request="", origin="", get_image=None, cancelled=None):
         if not isinstance(group, str) or not re.fullmatch("[1-9][0-9]{3,19}", group) or not isinstance(values, dict):
@@ -269,6 +306,7 @@ class Sites:
             else:
                 raise SiteError("不支持该网站操作。")
             site.update(revision=site["revision"] + 1, updated=now)
+            sync_pages(db, key, site)
             db.execute("""INSERT INTO sites(site,tenant,host,public,preview,state) VALUES(?,?,?,?,?,?)
                        ON CONFLICT(site) DO UPDATE SET host=excluded.host,public=excluded.public,
                        preview=excluded.preview,state=excluded.state""",

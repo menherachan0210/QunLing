@@ -351,6 +351,8 @@ class Dispatch:
     member_active_limit = 2
 
     def __init__(self, ap):
+        from qunling.site_jobs import SiteJobs
+        self.site_jobs = SiteJobs(self.notice)
         self.ap = ap
         self.tasks = {}
         self.observations = deque()
@@ -550,9 +552,15 @@ class Dispatch:
             await self.once(task, "terminal", texts[reason])
 
     async def control(self, query, command):
-        own = [task for task in self.tasks.values() if task.owner == _scope(query) and not task.done.is_set()]
+        owner = _scope(query)
+        own = [task for task in self.tasks.values() if task.owner == owner and not task.done.is_set()]
+        coding = self.site_jobs.status(owner, own=True)
         if command == "取消任务":
-            if own:
+            if self.site_jobs.cancel(owner):
+                for task in own:
+                    await self.stop(task, "cancelled", notify=False)
+                await self.notice(query, "已取消本群尚未完成的网站编程。已经提交的版本不会撤销。")
+            elif own:
                 for task in own:
                     await self.stop(task, "cancelled", notify=False)
                 await self.notice(query, "已取消你在本群请求的继续处理。已提交的后台任务可能仍在运行；已发送的内容不会撤回，也不会自动重发。")
@@ -561,9 +569,13 @@ class Dispatch:
         else:
             phases = {"queued": "排队", "running": "处理", "tool_wait": "等待工具", "tool": "工具处理", "resuming": "等待继续"}
             descriptions = [f"{phases.get(t.phase, '处理')}中（已等待 {int(time.monotonic()-t.created)} 秒）" for t in own]
+            if coding:
+                phase = {"queued":"排队", "running":"编程", "notifying":"发送结果"}[coding["phase"]]
+                descriptions.append(f"网站正在{phase}，已用 {coding['seconds']} 秒")
             await self.notice(query, "你的请求：" + "；".join(descriptions) if descriptions else "你在这个群里没有尚未完成的请求。")
 
     async def close(self):
+        await self.site_jobs.close()
         for pending in tuple(self.tasks.values()):
             journal.record(pending.query, 'ended', status='interrupted', reason='shutdown')
         tasks = [t.watcher for t in self.tasks.values() if t.watcher]

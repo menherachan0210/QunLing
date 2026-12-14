@@ -17,7 +17,7 @@ def checked_response(result):
     if code == "busy":
         raise SiteError("编程服务正在处理另一项任务，本次未提交。可以稍后接着做。", 503)
     if code == "timeout":
-        raise SiteError("网页生成或检查超时，本次未提交。下次可先完成主要改动，复用已有素材。", 504)
+        raise SiteError("静态代码检查超时，本次未提交。", 504)
     if code == "validation":
         raise SiteError("网页代码未通过检查，本次未提交。需调整代码后再试。", 409)
     if code == "generation":
@@ -28,15 +28,18 @@ def checked_response(result):
 async def request(store, payload):
     path = store.path.parent / "site-coder" / "worker.sock"
     try:
-        async with asyncio.timeout(130):
+        async with asyncio.timeout(8):
             reader, writer = await asyncio.open_unix_connection(str(path), limit=4 * 1024 * 1024)
-            try:
+        try:
+            async with asyncio.timeout(8):
                 writer.write(json.dumps(payload, ensure_ascii=False).encode() + b"\n")
                 await writer.drain()
+            # The host background job owns this connection until completion or cancellation.
+            async with asyncio.timeout(120 if payload.get("check_only") else None):
                 result = json.loads(await reader.readline())
-            finally:
-                writer.close()
-                await writer.wait_closed()
+        finally:
+            writer.close()
+            await writer.wait_closed()
     except TimeoutError:
         raise SiteError("等待编程服务超时，本次未提交。", 504) from None
     except (OSError, AttributeError, ValueError):

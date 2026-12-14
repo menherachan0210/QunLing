@@ -2,11 +2,11 @@
 import json
 import os
 from pathlib import Path
+import select
 import socketserver
 import subprocess
 import tempfile
 import threading
-import time
 
 from qunling.site_files import PAGE_LIMIT, SiteError, amend, render_page
 
@@ -40,7 +40,26 @@ PROMPT = """你是本群静态网页的前端工程师。根据任务直接完�
 如含上一次检查错误，须基于原始项目返回修正后的所有改动。"""
 
 
-def generate(data, deadline, config):
+def run_coder(command, payload, work, env, client):
+    # Poll only for client cancellation. A slow model has no elapsed-time cutoff.
+    with subprocess.Popen(command, stdin=subprocess.PIPE, cwd=work, env=env,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as process:
+        try:
+            while True:
+                try:
+                    _, errors = process.communicate(payload, timeout=1)
+                    return subprocess.CompletedProcess(command, process.returncode, stderr=errors)
+                except subprocess.TimeoutExpired:
+                    payload = None
+                    if select.select([client], [], [], 0)[0]:
+                        raise ConnectionAbortedError("Requester disconnected")
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate()
+
+
+def generate(data, client, config):
     with tempfile.TemporaryDirectory() as work:
         directory = Path(work)
         schema = directory / "output.json"
@@ -57,9 +76,8 @@ def generate(data, deadline, config):
                    "--output-last-message", str(output), "-"]
         env = {"PATH": "/tools:/usr/local/bin:/usr/bin:/bin", "HOME": work, "CODEX_HOME": work,
                "GROUP_MODEL_KEY": config["api_key"], "LANG": "C.UTF-8", "RAYON_NUM_THREADS": "1"}
-        result = subprocess.run(command, input=(PROMPT + "\n" + json.dumps(data, ensure_ascii=False)).encode(),
-                                cwd=work, env=env, timeout=max(.1, deadline - time.monotonic()),
-                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        result = run_coder(command, (PROMPT + "\n" + json.dumps(data, ensure_ascii=False)).encode(),
+                           work, env, client)
         if result.returncode or not output.is_file():
             # Neither prompts, credentials nor CLI stderr may enter chat or logs.
             for marker in (b"401", b"403", b"429", b"unsupported", b"unexpected argument", b"Unknown feature",
@@ -88,50 +106,49 @@ def changes(result):
     return edits
 
 
-def check(name, source, deadline):
+def check(name, source):
     # Transform stdin only. No bundling, filesystem imports, plugins or code execution.
     loader = "js" if name.endswith(".js") else "css"
     result = subprocess.run(["/tools/esbuild", "--loader=" + loader, "--log-level=warning", "--log-limit=2"],
                             input=source.encode(), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                            timeout=min(4, max(.1, deadline - time.monotonic())), env={"GOMAXPROCS": "1"})
+                            timeout=4, env={"GOMAXPROCS": "1"})
     if result.returncode or b"css-syntax-error" in result.stderr:
         raise SiteError(name + " " + result.stderr.decode(errors="replace")[:350])
 
 
-def code(data, config):
-    deadline = time.monotonic() + 120
+def code(data, config, client):
     files = data["files"]
     original = {**files, **dict.fromkeys(data["images"], b"")}
     if data.get("check_only"):
-        verify(original, deadline)
+        verify(original)
         return {"checked": True}
     for attempt in range(2):
-        result = generate(data, deadline, config)
+        result = generate(data, client, config)
         try:
             edits = changes(result)
             # Dummy bytes stand in for media, which never leaves the Host.
             candidate = amend(original, edits)
-            verify(candidate, deadline)
+            verify(candidate)
             return {"summary": result["summary"], "edits": edits, "checked": True, "attempts": attempt + 1}
         except SiteError as error:
-            if attempt or deadline - time.monotonic() < 10:
+            if attempt:
                 raise
             data["diagnostics"] = str(error)
             data["previous_attempt"] = result
 
 
-def verify(files, deadline):
+def verify(files):
     for name, source in files.items():
         if name.endswith((".css", ".js")):
-            check(name, source, deadline)
+            check(name, source)
         if name.endswith(".html"):
             page = render_page(files, name, PAGE_LIMIT)
             if len(page.scripts) + len(page.styles) > 32:
                 raise SiteError("内联样式或脚本太多，请合并。")
             for fragment in page.scripts:
-                check(name + ".js", fragment, deadline)
+                check(name + ".js", fragment)
             for fragment in page.styles:
-                check(name + ".css", fragment, deadline)
+                check(name + ".css", fragment)
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -141,13 +158,15 @@ class Handler(socketserver.StreamRequestHandler):
             data = json.loads(self.rfile.readline(MAX_INPUT + 1))
             if data == {"health": True}:
                 result = {"ready": True}
-            elif not self.server.slot.acquire(blocking=False):
+            elif not self.server.slot.acquire(timeout=2):
                 result = {"code": "busy"}
             else:
                 try:
-                    result = code(data, json.loads(Path("/run/provider.json").read_text()))
+                    result = code(data, json.loads(Path("/run/provider.json").read_text()), self.connection)
                 finally:
                     self.server.slot.release()
+        except ConnectionAbortedError:
+            return
         except subprocess.TimeoutExpired:
             result = {"code": "timeout"}
         except SiteError:

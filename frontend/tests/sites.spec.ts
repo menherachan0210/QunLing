@@ -1,33 +1,28 @@
 import { test, expect } from "@playwright/test";
 
-test("a large image page renders in the sandbox and survives a round trip", async ({
-  page,
-}) => {
-  const response = await page.goto(`/s/${"f".repeat(40)}/`);
-  expect(response?.status()).toBe(200);
-  expect(Number(response?.headers()["content-length"])).toBeGreaterThan(
-    3_400_000,
-  );
-  const frame = page.frameLocator("iframe");
-  await expect(frame.locator("h1")).toHaveText("月下读漫");
-  await expect(page.getByRole("status")).toBeHidden();
-  await expect(frame.locator("img")).toHaveJSProperty("naturalWidth", 1400);
-  expect(
-    await frame.locator("body").evaluate(() => {
-      try {
-        return parent.document.title;
-      } catch {
-        return window.origin;
-      }
-    }),
-  ).toBe("null");
-  await frame.getByText("介绍").click();
-  await expect(frame.getByText("回首页")).toBeVisible();
-  await page.setViewportSize({ width: 390, height: 844 });
-  await frame.getByText("回首页").click();
-  await expect(frame.locator("img")).toHaveJSProperty("naturalHeight", 1400);
-  await expect(frame.locator("h1")).toBeVisible();
-});
+for (const javaScriptEnabled of [true, false]) {
+  test(`mobile opens static pages directly, JS ${javaScriptEnabled}`, async ({ browser, baseURL }) => {
+    const page = await browser.newPage({
+      baseURL, javaScriptEnabled, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+    });
+    const response = await page.goto(`/s/${"f".repeat(40)}/`);
+    expect(response?.status()).toBe(200);
+    const body = await response!.body();
+    expect(body.length).toBeGreaterThan(2_600_000);
+    expect(body.toString()).toContain("<h1>月下读漫</h1>");
+    await expect(page.locator("h1")).toBeVisible();
+    await expect(page.locator("iframe, #opening")).toHaveCount(0);
+    await expect(page.locator("img")).toHaveJSProperty("naturalWidth", 1400);
+    expect(await page.evaluate(() => window.origin)).toBe("null");
+    await page.getByText("介绍").click();
+    await expect(page.getByText("回首页")).toBeVisible();
+    await expect(page).toHaveURL(/\?page=about\.html$/);
+    await page.getByText("回首页").click();
+    await expect(page.locator("img")).toHaveJSProperty("naturalHeight", 1400);
+    await expect(page.locator("h1")).toBeVisible();
+    await page.close();
+  });
+}
 
 test("group sites go from a private draft to a real public page and back", async ({
   page,
@@ -40,9 +35,10 @@ test("group sites go from a private draft to a real public page and back", async
   const save = page.getByRole("button", { name: "保存网站设置" });
   await save.click();
   await page.getByRole("button", { name: "创建示例草稿" }).click();
-  const inner = page
-    .frameLocator('iframe[title="当前网站"]')
-    .frameLocator("iframe");
+  const inner = page.frameLocator('iframe[title="当前网站"]');
+  expect(await inner.locator("body").evaluate(() => {
+    try { return window.parent.document.title; } catch { return "isolated"; }
+  })).toBe("isolated");
   await expect(inner.locator("h1")).toContainText("今晚");
   await inner.locator("button").click();
   await expect(inner.locator("#movie")).toHaveText("末班电车");
@@ -52,19 +48,8 @@ test("group sites go from a private draft to a real public page and back", async
   expect(
     (await outsider.goto(new URL(draft!, page.url()).href))?.status(),
   ).toBe(200);
-  await expect(outsider.frameLocator("iframe").locator("h1")).toBeVisible();
-  expect(
-    await outsider
-      .frameLocator("iframe")
-      .locator("h1")
-      .evaluate(() => {
-        try {
-          return window.parent.document.title;
-        } catch {
-          return "isolated";
-        }
-      }),
-  ).toBe("isolated");
+  await expect(outsider.locator("h1")).toBeVisible();
+  expect(await outsider.evaluate(() => window.origin)).toBe("null");
   await page.screenshot({ path: "../.local/sites-desktop.png" });
   await page.getByRole("button", { name: "发布 v1" }).click();
   await expect(page.getByText("已发布 v1", { exact: true })).toBeVisible();
@@ -76,7 +61,7 @@ test("group sites go from a private draft to a real public page and back", async
   await page.getByRole("button", { name: "保存为草稿" }).click();
   await expect(inner.locator("h1")).toContainText("明晚");
   await outsider.goto(live);
-  await expect(outsider.frameLocator("iframe").locator("h1")).toContainText(
+  await expect(outsider.locator("h1")).toContainText(
     "今晚",
   );
   await page.getByRole("button", { name: "发布 v2" }).click();
@@ -95,7 +80,7 @@ test("group sites go from a private draft to a real public page and back", async
   await outsider.goto(live);
   await outsider.locator("input").fill("sample-password");
   await outsider.locator("button").click();
-  await expect(outsider.frameLocator("iframe").locator("h1")).toContainText(
+  await expect(outsider.locator("h1")).toContainText(
     "明晚",
   );
   await page.setViewportSize({ width: 375, height: 810 });

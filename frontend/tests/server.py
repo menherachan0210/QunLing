@@ -122,15 +122,16 @@ def sites(manager, values):
                 # Chromium's navigation URL limit, even on a WebP-capable host.
                 import io
                 from PIL import Image
-                from qunling.site_files import render_pages
+                from qunling.site_files import bundle, encoded
                 buf = io.BytesIO()
                 Image.new('L', (1400, 1400), 128).save(buf, 'PNG', compress_level=0)
-                return {'pages': render_pages({
+                files = {
                     'index.html': '<h1>月下读漫</h1><img src="cover.png" style="width:50%"><a href="about.html">介绍</a>',
                     'cover.png': buf.getvalue(),
                     'about.html': '<a href="index.html">回首页</a><script>document.title="ok"</script>',
-                }, display=True)}
-            return store.page(**{k: values[k] for k in ('host','link','password','console')})
+                }
+                return {'html_gzip': encoded(dict(bundle(files))[values['path']])}
+            return store.page(**{k: values[k] for k in ('host','link','password','console','path')})
         return store.apply(values['group_id'], values)
     except SiteError as error:
         raise ProactiveAPIError(str(error), error.status)

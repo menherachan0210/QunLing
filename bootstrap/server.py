@@ -503,7 +503,12 @@ class Handler(BaseHTTPRequestHandler):
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
         )
         self.end_headers()
-        self.wfile.write(raw)
+        if self.command != "HEAD":
+            self.wfile.write(raw)
+
+    def do_HEAD(self):
+        if not website(self):
+            self.send_error(404)
 
     def do_GET(self):
         if website(self):

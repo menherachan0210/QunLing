@@ -407,7 +407,25 @@ async def handle(handler, data, binding, identity):
         if grant is not None and not grant.allow_actions and not continuation_allowed({"operation": params.get("operation"), "arguments": params.get("arguments", {})}):
             raise QQActionError("普通接话只能查询或进行轻量互动；管理和媒体发送需要实际操作请求。")
         if params.get("operation") == "group_site":
+            from qunling import group_reset
+            from qunling.qq_dispatch import _service, _scope
             from qunling.site_host import from_qq
+            service.site_jobs = _service(runtime.ap).site_jobs
+            service.site_owner = _scope(query)
+
+            async def check_site_job():
+                # The original chat may have finished normally. Recheck the live
+                # bot, membership, user preferences, grants and reset boundary.
+                await _authorized_notice(runtime.ap, query)
+                if (_scope(query) != service.site_owner
+                        or not await asyncio.to_thread(group_reset.allows, runtime.execution_context,
+                                                      service.bot_id, service.chat_id, service.state["created"])):
+                    raise QQActionError("网站任务上下文已失效。")
+                latest = await asyncio.to_thread(config_store.read)
+                if not config_store.read_valid or not latest.get("qq_actions", {}).get("enabled", True):
+                    raise QQActionError("QQ 工具已停用。")
+
+            service.check_site_job = check_site_job
             return await from_qq(service, binding.workspace_uuid, params.get("arguments"))
         return await service.execute(params.get("operation"), params.get("arguments", {}))
     except ResourceBusy:

@@ -1,5 +1,6 @@
 """The only site format is a bounded, offline front end. No interpreter or filesystem paths."""
 import base64
+import gzip
 import html
 from html.parser import HTMLParser
 import posixpath
@@ -79,12 +80,13 @@ def amend(previous, edits, get_image=None):
         check_size(files)
     if files == previous:
         raise SiteError("内容没有变化。")
-    render_pages(files)
+    for _ in documents(files):
+        pass
     return files
 
 
 # File validation catches mistakes. Browser isolation is enforced separately by
-# the HTTP response sandbox and an opaque iframe, never by this parser.
+# the HTTP response sandbox, never by this parser.
 class Page(HTMLParser):
     def __init__(self, files, path, remaining, display=False):
         super().__init__(convert_charrefs=False)
@@ -165,8 +167,8 @@ class Page(HTMLParser):
                 pass
             elif tag == "a" and key == "href" and value.endswith(".html"):
                 dest = self.local(value, self.path)
-                self.add(' data-ql-page="' + dest + '"')
-                value = "#" + dest
+                # Relative to the current host or secret share URL, even in subdirectories.
+                value = "?page=" + dest
             elif key in {"src", "srcset", "href", "xlink:href", "action", "formaction", "ping", "poster", "target"}:
                 raise SiteError("只支持页内锚点、站内图片与本地脚本样式。")
             elif key == "style":
@@ -204,10 +206,6 @@ def render_page(files, path, remaining, *, display=False):
     page = Page(files, path, remaining, display)
     page.add('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
              '<meta http-equiv="Content-Security-Policy" content="frame-src \'none\'; child-src \'none\'">')
-    if sum(p.endswith(".html") for p in files) > 1:
-        page.add("""<script>document.addEventListener('click',e=>{
-const a=e.target.closest('a[data-ql-page]');if(a){e.preventDefault();
-parent.postMessage({sitePage:a.dataset.qlPage},'*')}})</script>""")
     try:
         page.feed(source)
         page.close()
@@ -216,11 +214,15 @@ parent.postMessage({sitePage:a.dataset.qlPage},'*')}})</script>""")
     return page
 
 
-def render_pages(files, *, display=False):
-    pages = {}
+def documents(files, *, display=False):
     remaining = PAGE_LIMIT
     for path in ["index.html", *(p for p in files if p.endswith(".html") and p != "index.html")]:
         page = render_page(files, path, remaining, display=display)
-        pages[path] = encoded("".join(page.parts).encode())
+        yield path, page
         remaining = page.remaining
-    return pages
+
+
+def bundle(files):
+    """Build standalone documents once, without encoding an entire site for a browser script."""
+    for path, page in documents(files, display=True):
+        yield path, gzip.compress("".join(page.parts).encode(), compresslevel=5, mtime=0)

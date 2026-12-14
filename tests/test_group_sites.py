@@ -1,5 +1,7 @@
 """Static site storage, real QQ tool gateway, and HTTP isolation without sending messages."""
 import base64
+import gzip
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 import io
 import json
@@ -11,7 +13,6 @@ import zipfile
 import pytest
 
 from bootstrap import console
-from bootstrap.site_http import _document
 from bootstrap.api import ProactiveAPIError
 from bootstrap.site_demo import starter
 from qunling import site_coder
@@ -40,8 +41,8 @@ def link(state, key="preview"):
     return state[key+"_url"].split("/")[-2]
 
 
-def html(data, page="index.html"):
-    return base64.b64decode(data["pages"][page]).decode()
+def html(data):
+    return gzip.decompress(base64.b64decode(data["html_gzip"], validate=True)).decode()
 
 
 def test_tenant_unique_domain_draft_and_export(store):
@@ -124,7 +125,11 @@ def test_multiple_pages_styles_and_assets_are_portable(store):
     store.apply(GROUP, dict(action="edit", revision=1, edits=edits), actor="50001", request="r", get_image=lambda _: image)
     page = store.page(host=DOMAIN)
     assert "data:image/png" in html(page)
-    assert 'data-ql-page="index.html"' in html(page, "about/index.html")
+    assert 'href="?page=about/index.html"' in html(page)
+    assert 'href="?page=index.html"' in html(store.page(host=DOMAIN, path="about/index.html"))
+    for path in ("../index.html", "art/pic.png", "missing.html", "index.html?x"):
+        with pytest.raises(SiteError):
+            store.page(host=DOMAIN, path=path)
     with pytest.raises(SiteError):
         store.apply(GROUP, dict(action="edit", revision=2, edits=[{"path":"index.html","find":"x","replace":"y"}]))
     assert store.apply(GROUP, dict(action="source"))["files"]["index.html"] == edits[0]["content"]
@@ -152,22 +157,42 @@ def test_static_png_uses_light_display_copy_and_keeps_original(store):
         assert files.read("portrait.png") == png
 
 
-def test_failed_thumbnail_keeps_large_image_and_rejects_broken_wrapper(monkeypatch):
+def test_failed_thumbnail_keeps_large_image_in_standalone_page(monkeypatch):
     from qunling import site_media
-    from qunling.site_files import render_pages
+    from qunling.site_files import bundle
 
     def failed(*args, **kwargs):
         raise site_media.subprocess.TimeoutExpired("test", 3)
 
     monkeypatch.setattr(site_media.subprocess, "run", failed)
     png = b"\x89PNG\r\n\x1a\n" + b"x" * 1_950_000
-    pages = render_pages({"index.html": '<img src="original.png">', "original.png": png}, display=True)
-    assert b"data:image/png;base64," in base64.b64decode(pages["index.html"])
-    response = _document(pages, False)
-    assert len(response) > 3_400_000 and "data:text/html;base64" not in response
-    for broken in ({}, {"index.html": ""}, {"index.html": "</script>"}, {**pages, "</script>": "AAAA"}):
-        with pytest.raises(ValueError):
-            _document(broken, False)
+    packed = dict(bundle({"index.html": '<img src="original.png">', "original.png": png}))
+    response = gzip.decompress(packed["index.html"])
+    assert b"data:image/png;base64," in response and len(response) > 2_600_000
+    assert b"iframe" not in response and b"<script" not in response
+
+
+def test_publish_switches_compiled_pages_atomically_and_migrates_once(store, monkeypatch):
+    from qunling import group_sites
+    store.apply(GROUP, SETUP)
+    store.apply(GROUP, change(1, "原版"), actor="50001", request="one")
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT number FROM site_pages").fetchall() == [(1,)]
+        db.execute("DELETE FROM site_pages")
+    assert "原版" in html(store.page(host=DOMAIN))
+    draft = store.apply(GROUP, change(2, "新版"))
+    assert "原版" in html(store.page(host=DOMAIN))
+    assert "新版" in html(store.page(host=DOMAIN, link=link(draft)))
+    def failed(_):
+        raise SiteError("模拟打包失败")
+    monkeypatch.setattr(group_sites, "bundle", failed)
+    store.apply(GROUP, dict(action="publish", revision=3, number=2))
+    with pytest.raises(SiteError, match="打包失败"):
+        store.apply(GROUP, change(4, "损坏"), actor="50001", request="two")
+    assert "新版" in html(store.page(host=DOMAIN))
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT number FROM site_pages").fetchall() == [(2,)]
+    assert store.apply(GROUP, {"action":"inspect"})["revision"] == 4
 
 
 def member(text, mid=1, *, intent="edit", preview=False, reference=False):
@@ -352,7 +377,7 @@ def test_public_host_cannot_act_as_admin_and_private_links_are_revocable(store, 
     def handle(manager, body):
         try:
             if body["action"] == "resource":
-                return store.page(**{k:body[k] for k in ("link","password","host","console")})
+                return store.page(**{k:body[k] for k in ("link","password","host","console","path")})
             return store.apply(body["group_id"], body)
         except SiteError as exc:
             raise ProactiveAPIError(str(exc), exc.status)
@@ -373,8 +398,17 @@ def test_public_host_cannot_act_as_admin_and_private_links_are_revocable(store, 
     assert "密码" in client.get(url,headers=custom).text
     assert client.post(url,data={"password":"bad"},headers=custom).status_code == 403
     result = client.post(url,data={"password":"site-secret"},headers=custom)
-    assert result.ok and 'sandbox="allow-scripts"' in result.text
-    assert 'allow-same-origin' not in result.text
+    assert result.ok and "<h1>你好</h1>" in result.text and "<iframe" not in result.text
+    assert "sandbox allow-scripts" in result.headers["Content-Security-Policy"]
+    assert "allow-same-origin" not in result.headers["Content-Security-Policy"]
     assert "connect-src 'none'" in result.headers["Content-Security-Policy"]
     assert result.headers["Cache-Control"] == "private, no-store"
-    assert "你好" not in result.text
+    assert "正在打开群网站" not in result.text
+    store.apply(GROUP, {**SETUP, "revision": 2, "password": ""})
+    for encoding in ("identity", "gzip", "gzip;q=0"):
+        direct = client.get(url, headers={**custom, "Accept-Encoding": encoding})
+        assert direct.ok and "你好" in direct.text
+        assert ("Content-Encoding" in direct.headers) == (encoding == "gzip")
+    assert client.head(url, headers=custom).status_code == 200
+    assert client.get(url + "/?page=../index.html", headers=custom).status_code == 404
+    assert client.get(url + "/?page=index.html&page=index.html", headers=custom).status_code == 404
