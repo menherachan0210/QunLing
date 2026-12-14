@@ -12,7 +12,7 @@ _LINK = re.compile(r"/s/([0-9a-f]{40})/")
 _SLOTS = threading.BoundedSemaphore(3)
 _BASE = ("default-src 'none'; object-src 'none'; base-uri 'none'; worker-src 'none'; connect-src 'none'; "
          "frame-ancestors 'self'; style-src 'unsafe-inline' data:; ")
-_ISOLATED = (_BASE + "sandbox allow-scripts; frame-src data:; script-src 'unsafe-inline' data:; "
+_ISOLATED = (_BASE + "sandbox allow-scripts; frame-src blob:; script-src 'unsafe-inline' data:; "
              "img-src data:; font-src data:; form-action 'none'")
 _LOCKED = _BASE + "form-action 'self'"
 _LOCK_FORM = """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
@@ -24,6 +24,55 @@ button{background:#186a4f;border:none;color:white;cursor:pointer}</style>
 <form method="post"><strong>这个群网站需要密码</strong>{error}
 <input type="password" name="password" placeholder="访问密码" required maxlength="96" autocomplete="off">
 <button>进入网站</button></form></html>"""
+
+
+def _document(pages, draft):
+    from qunling.site_files import NAME
+
+    # Only restricted paths and base64 cross the outer script boundary. Navigating
+    # to the whole page as a data URL fails in Chromium for larger image uploads.
+    if not pages.get("index.html"):
+        raise ValueError("Missing homepage")
+    for name, content in pages.items():
+        if not NAME.fullmatch(name) or not name.endswith(".html"):
+            raise ValueError("Invalid page name")
+        base64.b64decode(content, validate=True)
+    title = "群网站 · 预览" if draft else "群网站"
+    return ("""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>""" + title + """</title>
+<style>body{margin:0}iframe{width:100%;height:100vh;height:100dvh;border:0;display:block}
+#opening{position:fixed;inset:0;align-content:center;text-align:center;font:15px system-ui;
+color:#445369;background:#f7f8fa}</style>
+<div role="status" id="opening">正在打开群网站…</div>
+<iframe title="群网站内容" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+<script>
+const pages=""" + json.dumps(pages) + """;
+const frame = document.querySelector("iframe");
+const opening = document.getElementById("opening");
+let current;
+function show(name) {
+  if (!Object.prototype.hasOwnProperty.call(pages, name)) return;
+  try {
+    const binary = atob(pages[name]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const next = URL.createObjectURL(new Blob([bytes], {type: "text/html;charset=utf-8"}));
+    frame.src = next;
+    if (current) URL.revokeObjectURL(current);
+    current = next;
+  } catch {
+    opening.hidden = false;
+    opening.textContent = "页面加载失败，请刷新重试。";
+  }
+}
+frame.onload = () => { opening.hidden = true; };
+addEventListener("message", event => {
+  if (event.source === frame.contentWindow && typeof event.data?.sitePage === "string")
+    show(event.data.sitePage);
+});
+show("index.html");
+</script></html>""")
 
 
 def _respond(handler, text, policy, status=200):
@@ -85,26 +134,7 @@ def website(handler):
             text = _LOCK_FORM.replace("{error}", "<small>密码不正确</small>" if password else "")
             _respond(handler, text, _LOCKED, 403 if password else 200)
         else:
-            # No user markup, code, or group metadata in this outer document.
-            # The frame has a unique opaque origin even when sharing a console IP.
-            pages = data["pages"]
-            from qunling.site_files import NAME
-            for name, content in pages.items():
-                if not NAME.fullmatch(name) or not name.endswith(".html"):
-                    raise ValueError()
-                base64.b64decode(content, validate=True)
-            page = ('<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
-                    '<meta name="viewport" content="width=device-width, initial-scale=1">'
-                    '<title>群网站' + (' · 预览' if data.get("draft") else '') + '</title>'
-                    '<style>body{margin:0}iframe{width:100%;height:100dvh;border:0;display:block}</style>'
-                    '<iframe title="群网站内容" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>'
-                    '<script>const pages=' + json.dumps(pages) + ';'
-                    'const frame=document.querySelector("iframe");'
-                    'function show(name){if(Object.hasOwn(pages,name))frame.src="data:text/html;base64,"+pages[name]}'
-                    'show("index.html");addEventListener("message",event=>{'
-                    'if(event.source===frame.contentWindow&&typeof event.data?.sitePage==="string")'
-                    'show(event.data.sitePage)})</script></html>')
-            _respond(handler, page, _ISOLATED)
+            _respond(handler, _document(data["pages"], data.get("draft")), _ISOLATED)
     except (ValueError, SetupError, KeyError, OSError) as exc:
         status = 404 if getattr(exc, "status", 503) in (400, 403, 404) else 503
         handler._send(status, {"error": "页面不存在。" if status == 404 else "页面暂不可用。"})

@@ -115,6 +115,19 @@ def sites(manager, values):
     store = Sites('offline', 'browser')
     try:
         if values['action'] == 'resource':
+            if values['link'] == 'f' * 40:
+                # A valid, unoptimized PNG keeps the rendered document above
+                # Chromium's navigation URL limit, even on a WebP-capable host.
+                import io
+                from PIL import Image
+                from qunling.site_files import render_pages
+                buf = io.BytesIO()
+                Image.new('L', (1400, 1400), 128).save(buf, 'PNG', compress_level=0)
+                return {'pages': render_pages({
+                    'index.html': '<h1>月下读漫</h1><img src="cover.png" style="width:50%"><a href="about.html">介绍</a>',
+                    'cover.png': buf.getvalue(),
+                    'about.html': '<a href="index.html">回首页</a><script>document.title="ok"</script>',
+                }, display=True)}
             return store.page(**{k: values[k] for k in ('host','link','password','console')})
         return store.apply(values['group_id'], values)
     except SiteError as error:

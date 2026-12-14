@@ -1,5 +1,34 @@
 import { test, expect } from "@playwright/test";
 
+test("a large image page renders in the sandbox and survives a round trip", async ({
+  page,
+}) => {
+  const response = await page.goto(`/s/${"f".repeat(40)}/`);
+  expect(response?.status()).toBe(200);
+  expect(Number(response?.headers()["content-length"])).toBeGreaterThan(
+    3_400_000,
+  );
+  const frame = page.frameLocator("iframe");
+  await expect(frame.locator("h1")).toHaveText("月下读漫");
+  await expect(page.getByRole("status")).toBeHidden();
+  await expect(frame.locator("img")).toHaveJSProperty("naturalWidth", 1400);
+  expect(
+    await frame.locator("body").evaluate(() => {
+      try {
+        return parent.document.title;
+      } catch {
+        return window.origin;
+      }
+    }),
+  ).toBe("null");
+  await frame.getByText("介绍").click();
+  await expect(frame.getByText("回首页")).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await frame.getByText("回首页").click();
+  await expect(frame.locator("img")).toHaveJSProperty("naturalHeight", 1400);
+  await expect(frame.locator("h1")).toBeVisible();
+});
+
 test("group sites go from a private draft to a real public page and back", async ({
   page,
   browser,

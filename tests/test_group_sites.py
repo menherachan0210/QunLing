@@ -2,6 +2,7 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import io
+import re
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 import zipfile
@@ -9,6 +10,7 @@ import zipfile
 import pytest
 
 from bootstrap import console
+from bootstrap.site_http import _document
 from bootstrap.api import ProactiveAPIError
 from bootstrap.site_demo import starter
 from qunling import site_coder
@@ -125,6 +127,46 @@ def test_multiple_pages_styles_and_assets_are_portable(store):
     with pytest.raises(SiteError):
         store.apply(GROUP, dict(action="edit", revision=2, edits=[{"path":"index.html","find":"x","replace":"y"}]))
     assert store.apply(GROUP, dict(action="source"))["files"]["index.html"] == edits[0]["content"]
+
+
+def test_static_png_uses_light_display_copy_and_keeps_original(store):
+    from PIL import Image, features
+    if not features.check("webp"):
+        pytest.skip("WebP encoder unavailable")
+    buf = io.BytesIO()
+    Image.new("RGB", (512, 512), "#334466").save(buf, "PNG", compress_level=0)
+    png = buf.getvalue()
+    store.apply(GROUP, SETUP)
+    edits = [
+        {"path": "index.html", "content": '<img src="portrait.png"><style>body{background:url(portrait.png)}</style>'},
+        {"path": "portrait.png", "asset_ref": "sample"},
+    ]
+    store.apply(GROUP, dict(action="edit", revision=1, edits=edits), actor="50001", request="p", get_image=lambda _: png)
+    document = html(store.page(host=DOMAIN))
+    assert len(document) < len(png) // 2 and document.count("data:image/webp;base64,") == 2
+    with Image.open(io.BytesIO(base64.b64decode(re.search('data:image/webp;base64,([^"]+)', document)[1]))) as image:
+        assert image.size == (512, 512)
+    archive = store.apply(GROUP, dict(action="export", number=1))
+    with zipfile.ZipFile(io.BytesIO(base64.b64decode(archive["zip"]))) as files:
+        assert files.read("portrait.png") == png
+
+
+def test_failed_thumbnail_keeps_large_image_and_rejects_broken_wrapper(monkeypatch):
+    from qunling import site_media
+    from qunling.site_files import render_pages
+
+    def failed(*args, **kwargs):
+        raise site_media.subprocess.TimeoutExpired("test", 3)
+
+    monkeypatch.setattr(site_media.subprocess, "run", failed)
+    png = b"\x89PNG\r\n\x1a\n" + b"x" * 1_950_000
+    pages = render_pages({"index.html": '<img src="original.png">', "original.png": png}, display=True)
+    assert b"data:image/png;base64," in base64.b64decode(pages["index.html"])
+    response = _document(pages, False)
+    assert len(response) > 3_400_000 and "data:text/html;base64" not in response
+    for broken in ({}, {"index.html": ""}, {"index.html": "</script>"}, {**pages, "</script>": "AAAA"}):
+        with pytest.raises(ValueError):
+            _document(broken, False)
 
 
 def member(text, mid=1):

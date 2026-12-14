@@ -119,7 +119,7 @@ async def from_qq(service, workspace, values):
         object.__setattr__(query, "_qq_action_confirmed", True)
         if values["action"] != "discard":
             link = result.get("preview_url") or result.get("public_url")
-            message = "预览做好了，先看这版" if result["draft"] else "改好了，刷新就能看"
+            message = "预览做好了，先看这版" if result["draft"] else "已发布，来看看吧"
             if link:
                 message += "\n" + link
             object.__setattr__(query, "_group_site_notice", message)

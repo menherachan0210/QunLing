@@ -73,11 +73,12 @@ def amend(previous, edits, get_image=None):
 
 
 # File validation catches mistakes. Browser isolation is enforced separately by
-# the HTTP response sandbox and an opaque data: iframe, never by this parser.
+# the HTTP response sandbox and an opaque iframe, never by this parser.
 class Page(HTMLParser):
-    def __init__(self, files, path, remaining):
+    def __init__(self, files, path, remaining, display=False):
         super().__init__(convert_charrefs=False)
         self.files = files
+        self.display = display
         self.parts = []
         self.remaining = remaining
         self.path = path
@@ -104,6 +105,11 @@ class Page(HTMLParser):
         if path not in self.files or not mime.startswith(kind):
             raise SiteError("引用了外部地址或找不到对应文件，请只用同目录的素材、JS 和 CSS。")
         value = self.files[path]
+        if self.display and mime == "image/png":
+            from qunling.site_media import display_webp
+            copy = display_webp(value)
+            if copy:
+                mime, value = "image/webp", copy
         if kind == "text/css":
             value = self.css(value, path)
         if isinstance(value, str):
@@ -180,11 +186,11 @@ class Page(HTMLParser):
         self.add("&#" + name + ";")
 
 
-def render_page(files, path, remaining):
+def render_page(files, path, remaining, *, display=False):
     source = files.get(path, "")
     if not source.strip() or not re.search(r"<[a-zA-Z]", source):
         raise SiteError("需要非空的 index.html。")
-    page = Page(files, path, remaining)
+    page = Page(files, path, remaining, display)
     page.add('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
              '<meta http-equiv="Content-Security-Policy" content="frame-src \'none\'; child-src \'none\'">')
     if sum(p.endswith(".html") for p in files) > 1:
@@ -199,11 +205,11 @@ parent.postMessage({sitePage:a.dataset.qlPage},'*')}})</script>""")
     return page
 
 
-def render_pages(files):
+def render_pages(files, *, display=False):
     pages = {}
     remaining = PAGE_LIMIT
     for path in ["index.html", *(p for p in files if p.endswith(".html") and p != "index.html")]:
-        page = render_page(files, path, remaining)
+        page = render_page(files, path, remaining, display=display)
         pages[path] = encoded("".join(page.parts).encode())
         remaining = page.remaining
     return pages

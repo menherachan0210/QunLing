@@ -149,7 +149,7 @@ class Sites:
                                  (row["site"], number)).fetchone()
             files = restore_files(db, row["site"], version)
             db.commit()
-            pages = render_pages(files)
+            pages = render_pages(files, display=True)
             if not console:
                 with db:
                     db.execute("UPDATE sites SET views=views+1 WHERE site=?", (row["site"],))
