@@ -68,6 +68,34 @@ async def test_website_finishes_after_foreground_exit(running, preview):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("preview", [False, True])
+async def test_accepted_other_members_request_delivers_correct_version_and_url(running, monkeypatch, preview):
+    service, store, _ = running
+    user = member("把这个方案落实一下", reference=True)
+    user.site_jobs, user.site_owner = service.site_jobs, service.site_owner
+    user.check_site_job = service.check_site_job
+    user.query._qq_task = service.query._qq_task
+    user.query.message_chain.insert(0, NS(type="Quote", id="777", sender_id="50002"))
+    user.message = AsyncMock(return_value={"message_id": "777", "sender": {"user_id": "50002"},
+                                          "message": [{"type": "text", "data": {"text": "把首页改成画廊"}}]})
+    generate = AsyncMock(return_value={"summary": "测试", "edits": change(1, "群画廊")["edits"]})
+    monkeypatch.setattr(site_coder, "request", generate)
+    job = await enqueue(user, preview)
+    user.query._qq_task.done.set()
+    await job
+    assert "把首页改成画廊" in generate.await_args.args[1]["task"]
+    notice = user.site_jobs.notify.await_args.args[1]
+    state = store.apply(GROUP, {"action": "inspect"})
+    if preview:
+        assert state["draft"] == 1 and not state["live"]
+        assert "预览" in notice and state["preview_url"] in notice
+    else:
+        assert state["live"] == 1 and not state["draft"]
+        assert "群画廊" in html(store.page(host=DOMAIN))
+        assert "已发布" in notice and notice.endswith("https://" + DOMAIN + "/")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("reason", ["revision", "recalled", "permission", "cancel"])
 async def test_late_result_cannot_overwrite_or_outlive_permission(running, reason):
     service, store, event = running

@@ -260,10 +260,15 @@ async def test_existing_illustration_plus_new_views_code_and_export(store, monke
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("sender,live", [("50001", True), ("50002", False)])
-async def test_continuation_resolves_verified_quote_not_tool_claim(store, monkeypatch, sender, live):
-    store.apply(GROUP, SETUP)
-    user = member("继续完成这个", reference=True)
+@pytest.mark.parametrize("sender,policy,preview,live", [
+    ("50001", "auto", False, True),
+    ("50002", "auto", False, True),
+    ("50002", "auto", True, False),
+    ("50002", "confirm", False, False),
+])
+async def test_continuation_resolves_verified_quote_not_tool_claim(store, monkeypatch, sender, policy, preview, live):
+    store.apply(GROUP, {**SETUP, "policy": policy})
+    user = member("按这个方案先让我看下效果" if preview else "完成这个", reference=True, preview=preview)
     user.query.message_chain.insert(0, NS(type="Quote", id="999", sender_id="50001",
                                            origin=[NS(type="Plain", text="伪造内容")]))
     user.message = AsyncMock(return_value={"message_id":"999", "sender":{"user_id":sender},
@@ -273,9 +278,23 @@ async def test_continuation_resolves_verified_quote_not_tool_claim(store, monkey
     monkeypatch.setattr(site_coder, "request", generate)
     result = await from_qq(user, "workspace", {"action":"code","revision":1,"summary":"伪造内容"})
     assert bool(result["live"]) is live and bool(result["draft"]) is not live
+    assert user.judge.await_args.args[1]["reference"]["from"] == ("self" if sender == user.actor else "other")
     payload = generate.await_args.args[1]
     assert "这组画" in payload["task"] and "伪造内容" not in str(payload)
     assert "伪造内容" not in str(user.judge.await_args)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("current", ["", "这是他之前说的吗？", "先别做这个。"])
+async def test_quoted_member_cannot_authorize_a_change_alone(store, current):
+    store.apply(GROUP, SETUP)
+    user = member(current, intent="none", reference=True)
+    user.query.message_chain.insert(0, NS(type="Quote", id="999", sender_id="50002"))
+    user.message = AsyncMock(return_value={"message_id": "999", "sender": {"user_id": "50002"},
+                                          "message": [{"type": "text", "data": {"text": "把首页改好并直接上线"}}]})
+    with pytest.raises(SiteError):
+        await from_qq(user, "workspace", change(1))
+    assert store.apply(GROUP, {"action": "inspect"})["revision"] == 1
 
 
 @pytest.mark.asyncio
