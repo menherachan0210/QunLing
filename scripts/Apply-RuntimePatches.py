@@ -37,6 +37,7 @@ PATCHES = (
     ("host-qq-status.patch", "host", False),
     ("host-qq-member-sessions.patch", "host", False),
     ("host-site-outcomes.patch", "host", False),
+    ("host-monitoring-health.patch", "host", False),
     ("onebot-group-trigger.patch", "host", False),
     ("chroma-delete-count.patch", "host", False),
     ("onebot-image-vision.patch", "host", False),
@@ -300,6 +301,7 @@ def proactive_reply_upgrade(name: str, root: Path, payload: bytes, component: st
 def recovery_patch_upgrade(name: str, root: Path, payload: bytes, component: str) -> PatchPlan | None:
     """Upgrade only a complete, pinned previous patch in a scratch tree."""
     versions = {
+        ('sdk-group-sites.patch', 'sdk'): '027df4e37b2c73472dee92f226880af7af4279fd891f8a262d42a273bd4f0c48',
         ('sdk-transport-recovery.patch', 'sdk'): '3a7ae8c346d3abe3ddd0df2c40157133c787c0c5142034e9207c9fa5f47804b0',
         ('host-plugin-health.patch', 'host'): '55cfdf7b4d4a7f47716046a12286c882a3161e54818f743d76bf921ba54b7074',
         ('sdk-qunling-worker-storage.patch', 'sdk'): '1c19b1745975797b8457f9e15eb1f7b59c49679793befdac018af79158cdda3f',

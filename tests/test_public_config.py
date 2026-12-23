@@ -548,7 +548,7 @@ def test_public_settings_uses_allowlist_for_future_private_fields():
     ("image_size", "unbounded"), ("image_quality", "ultra"), ("image_quality", []),
     ("image_timeout_seconds", 29), ("image_timeout_seconds", 301),
     ("image_timeout_seconds", True), ("search_timeout_seconds", "1e3"),
-    ("search_timeout_seconds", 91), ("search_timeout_seconds", 29),
+    ("search_timeout_seconds", 121), ("search_timeout_seconds", 29),
     ("search_provider", "other"), ("search_base_url", "https://user:secret@example.com"),
     ("gif_frame_count", 17), ("gif_frame_count", True), ("gif_frame_duration_ms", 19),
     ("gif_frame_duration_ms", 2001), ("gif_size", "huge"), ("image_complexity", []), ("gif_model", ""),

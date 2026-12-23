@@ -18,7 +18,7 @@ import sqlite3
 import time
 
 MIB = 1024 * 1024
-WEIGHTS = {"file": 384, "image": 192, "image_large": 384, "image_transfer": 96, "vision_small": 128,
+WEIGHTS = {"file": 384, "image_inspect": 112, "image": 192, "image_large": 384, "image_transfer": 96, "vision_small": 128,
            "vision_medium": 256, "vision": 384, "model_media_small": 32,
            "model_media_medium": 64, "model_media": 128, "audio": 96}
 TRANSFER_KINDS = ("model_media_small", "model_media_medium", "image_transfer")
@@ -225,19 +225,28 @@ class Permit:
 
 class FileAdmission:
     """A worker has one FIFO ticket, acquired BEFORE claiming a durable task."""
-    def __init__(self, gate):
-        self.gate, self.token = gate, None
+    def __init__(self, gate, *, classify=None):
+        self.gate, self.classify = gate, classify
+        self.token = self.task_id = None
+        self.last_report = None
 
     def __call__(self, task):
         try:
+            if self.token is not None and self.task_id != task.id:
+                self.close()
             if self.token is None:
-                self.token = self.gate.ticket("file")
+                self.kind = self.classify(task) if self.classify else "file"
+                self.token = self.gate.ticket(self.kind)
+                self.task_id = task.id
             permit = self.gate.try_acquire(self.token)
         except ResourceBusy:
             self.token = None
             return None
         if permit is not None:
             self.token = None
+        elif self.last_report is None or self.gate.clock() - self.last_report >= 60:
+            self.gate.record_denial(self.kind)
+            self.last_report = self.gate.clock()
         return permit
 
     def close(self):

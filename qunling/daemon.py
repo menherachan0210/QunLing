@@ -26,7 +26,8 @@ async def serve(*, once=False, concurrency=2):
         shared_heartbeat.unlink(missing_ok=True)
     service = JobService(root)
     await asyncio.to_thread(service.prune)
-    worker = service.worker(concurrency=concurrency, admission=FileAdmission(ResourceGate(root)))
+    admission = FileAdmission(ResourceGate(root), classify=service.admission_kind)
+    worker = service.worker(concurrency=concurrency, admission=admission)
     if once:
         try:
             await worker.run_once()

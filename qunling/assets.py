@@ -267,6 +267,14 @@ class AssetStore:
         row = self._row(scope, ref)
         return self._public(row)
 
+    def small_image(self, scope: Scope, ref: str) -> bool:
+        """Admission hint only. copy_to still verifies the entire scoped blob before processing."""
+        row = self._row(scope, ref)
+        if not 0 < row["size"] <= 4 * 1024 * 1024:
+            return False
+        with self._blob(row["digest"]).open("rb") as stream:
+            return image_name(stream.read(12)).endswith((".jpg", ".png", ".gif", ".webp"))
+
     def metadata(self, scope: Scope, ref: str) -> dict:
         """Read private recipe data only after the usual scoped lookup."""
         return json.loads(self._row(scope, ref)["metadata"])

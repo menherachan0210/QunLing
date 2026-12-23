@@ -1,0 +1,35 @@
+--- a/src/langbot/pkg/api/http/service/monitoring.py
++++ b/src/langbot/pkg/api/http/service/monitoring.py
+@@ -337,7 +337,8 @@
+                     ts_column=ts_column,
+                     pk_column=pk_column,
+                     cutoff=cutoff,
+-                    batch_size=batch_size,
++                    batch_size=min(batch_size, 128) if getattr(self.ap.instance_config, 'data', {}).get(
++                        'database', {}).get('use', 'sqlite') == 'sqlite' else batch_size,
+                     max_batches=max_batches_per_table,
+                 )
+             return deleted_counts
+@@ -411,7 +412,8 @@
+         async with self.ap.persistence_mgr.get_db_engine().connect() as conn:
+             autocommit_conn = await conn.execution_options(isolation_level='AUTOCOMMIT')
+-            await autocommit_conn.execute(sqlalchemy.text('PRAGMA wal_checkpoint(TRUNCATE)'))
+-            await autocommit_conn.execute(sqlalchemy.text('VACUUM'))
++            # Let SQLite reuse freed pages. Online cleanup must not rewrite the
++            # entire database or wait for readers to release their WAL snapshots.
++            await autocommit_conn.execute(sqlalchemy.text('PRAGMA wal_checkpoint(PASSIVE)'))
+-
++
+     def _serialize_tool_arguments(self, arguments: object) -> str | None:
+         """Redact passwords in the monitoring copy, never in execution inputs."""
+@@ -683,8 +683,7 @@
+     ) -> str:
+         """Record a tool call."""
+-        if tool_name == 'group_site':
+-            from qunling.activity import site_status
+-            status = site_status(result, status)
++        from qunling.activity import tool_status
++        status = tool_status(tool_name, result, status)
+         workspace_uuid = self._require_write_context(context)
+         context_message = await self._get_message_for_tool_context(
+             context,

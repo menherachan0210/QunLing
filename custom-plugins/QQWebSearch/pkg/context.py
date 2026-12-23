@@ -29,6 +29,8 @@ class QueryContext:
     pages: dict = field(default_factory=dict)
     searches: dict = field(default_factory=dict)
     image_queries: set = field(default_factory=set)
+    search_timed_out: bool = False
+    search_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     page_urls: dict = field(default_factory=dict)
     page_failures: dict = field(default_factory=dict)
     read_urls: set = field(default_factory=set)
@@ -39,6 +41,20 @@ class QueryContext:
     delivery: str | None = None
     active: int = 0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    async def live_search(self, searcher, config, query, **kwargs):
+        """A timed-out POST may still be running upstream. Keep cached evidence and URL reads available."""
+        async with self.search_lock:
+            if self.search_timed_out:
+                raise WebError("本轮联网搜索仍未确认结果，已避免重复请求。可读取已知来源或使用已有资料。",
+                               code="search_pending", attempts=0,
+                               next_action="read_known_source_or_use_existing_evidence")
+            try:
+                return await searcher(config, query, **kwargs)
+            except WebError as exc:
+                if exc.code == "search_timeout":
+                    self.search_timed_out = True
+                raise
 
     def claim(self, action, limit):
         count = self.counts.get(action, 0)

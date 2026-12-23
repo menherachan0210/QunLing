@@ -544,8 +544,8 @@ export function Models({ active }: { active: boolean }) {
                           <input
                             type="number"
                             min={30}
-                            max={90}
-                            value={v.search_timeout_seconds ?? 60}
+                            max={120}
+                            value={v.search_timeout_seconds ?? 120}
                             onChange={(e) =>
                               edit(
                                 "search_timeout_seconds",

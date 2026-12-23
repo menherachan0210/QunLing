@@ -348,7 +348,8 @@ def test_patch_allowlist_excludes_plugin_source_patches():
     assert ("host-group-sites.patch", "host", False) in patcher.PATCHES
     assert ("sdk-group-sites.patch", "sdk", False) in patcher.PATCHES
     assert ("host-site-outcomes.patch", "host", False) in patcher.PATCHES
-    assert len(names) == 54
+    assert ("host-monitoring-health.patch", "host", False) in patcher.PATCHES
+    assert len(names) == 55
     assert 'host-voice.patch' in names
     assert "host-qq-task-isolation.patch" in names
     assert "host-model-usage.patch" in names
@@ -364,6 +365,57 @@ def test_all_bundled_patches_have_supported_runtime_blocks():
         assert payload
         assert paths
         assert all(not path.startswith("tests/") for path in paths)
+
+
+def test_monitoring_cleanup_does_not_block_chat_with_open_reader(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    source = (ROOT / "patches" / "host-monitoring-health.patch").read_text(encoding="utf-8")
+    statements = re.findall(r"^\+.*sqlalchemy\.text\('([^']+)'\)", source, re.M)
+    assert statements == ["PRAGMA wal_checkpoint(PASSIVE)"]
+    path = tmp_path / "monitor.db"
+    with closing(sqlite3.connect(path, timeout=0)) as writer, closing(sqlite3.connect(path, timeout=0)) as reader:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("CREATE TABLE messages(id INTEGER PRIMARY KEY)")
+        writer.execute("INSERT INTO messages VALUES(1)")
+        writer.commit()
+        reader.execute("BEGIN")
+        assert reader.execute("SELECT count(*) FROM messages").fetchone()[0] == 1
+        writer.execute("DELETE FROM messages")
+        writer.commit()
+        for sql in statements:
+            assert writer.execute(sql).fetchone()[0] == 0
+        writer.execute("INSERT INTO messages VALUES(2)")
+        writer.commit()
+        assert reader.execute("SELECT id FROM messages").fetchone()[0] == 1
+        assert writer.execute("SELECT id FROM messages").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_analysis_wait_upgrades_both_sdk_hops_only_for_intended_calls(tmp_path, installed):
+    name = "sdk-group-sites.patch"
+    previous = (ROOT / "scripts/runtime-patch-versions" / name).read_text(encoding="utf-8")
+    current = (ROOT / "patches" / name).read_text(encoding="utf-8")
+    _, paths = patcher.runtime_payload(previous, "sdk")
+    for path, hunk in zip(paths, re.split(r"(?m)^@@ [^\n]+\n", previous)[1:], strict=True):
+        original = "".join(line[1:] for line in hunk.splitlines(keepends=True) if line.startswith((" ", "-")))
+        write(tmp_path, path, original)
+    if installed:
+        patcher.execute_plans([patcher.build_plan(name, tmp_path, previous, "sdk")], True)
+    plan = patcher.build_plan(name, tmp_path, current, "sdk")
+    assert plan.state == "ready" and bool(plan.upgrade_from) is installed
+    patcher.execute_plans([plan], True)
+    assert patcher.build_plan(name, tmp_path, current, "sdk").state == "already-applied"
+    for path in paths:
+        lines = (tmp_path / path).read_text().splitlines()
+        i = next(i for i, line in enumerate(lines) if " if " in line)
+        condition = (lines[i].strip() + " " + lines[i+1].strip()).removeprefix("timeout=").rstrip(",")
+        for op in ("group_site", "analyze_images", "say", "group_info"):
+            for action in ("qunling_qq", "other"):
+                params = {"operation": op}
+                value = eval(condition, {"action": action, "params": params, "data": {"action": action, "params": params}})
+                expected = 160 if path.endswith("langbot_api.py") else 155
+                assert value == (expected if action == "qunling_qq" and op in ("analyze_images", "group_site") else 15)
 
 
 def test_persisted_plugin_inventory_patch_roundtrips_upstream_route_context(tmp_path):

@@ -1081,7 +1081,7 @@ async def invoke_tool(ap, query, invoke, name="", *, source="", parameters=None)
                         pass
                 if not getattr(query, '_request_tool_failed', False):
                     journal.record(query, 'tool', tool=name, uncertain=False,
-                                   details={**detail, **tool_finish(result, tool_started)})
+                                   details={**detail, **tool_finish(result, tool_started, name)})
                 return result
             finally:
                 capacity.release()

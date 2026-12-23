@@ -16,13 +16,14 @@ import shutil
 import stat
 import tempfile
 
+from .engine import SERVICES as REQUIRED_SERVICES, OPTIONAL_SERVICES
+
 
 JOB_ID = re.compile(r"[0-9a-f]{24}\Z")
 REVISION = re.compile(r"[0-9a-f]{40}\Z")
 IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}\Z")
 HASH = re.compile(r"[0-9a-f]{64}\Z")
 DATA_VOLUMES = ("langbot-data", "setup-state", "napcat-qq", "napcat-config", "napcat-plugins")
-SERVICES = {"init", "app", "napcat", "wizard", "updater"}
 IDLE_PHASES = {"idle", "available", "completed", "rolled_back", "failed"}
 MAINTENANCE_VOLUMES = ("langbot-data", "setup-state")
 MAINTENANCE_JOURNALS = {"proactive-job.json", "password-files-job.json",
@@ -75,7 +76,17 @@ def _tree_size(directory, parent):
 
 def _compose(path, project, update_volume):
     value = _json(path)
-    if value.get("name") != project or set(value.get("services", {})) != SERVICES:
+    services = value.get("services")
+    if value.get("name") != project or not isinstance(services, dict):
+        raise UnsafeInventory()
+    names = set(services)
+    required = set(REQUIRED_SERVICES)
+    if not required <= names <= required | OPTIONAL_SERVICES:
+        raise UnsafeInventory()
+    external = services["app"].get("environment", {}).get("QUNLING_EXTERNAL_FILE_WORKER") == "1"
+    if ("file-worker" in names) != external:
+        raise UnsafeInventory()
+    if external and services["file-worker"].get("command") != ["file-worker"]:
         raise UnsafeInventory()
     if value.get("volumes", {}).get("update-data", {}).get("name") != update_volume:
         raise UnsafeInventory()
@@ -192,9 +203,9 @@ def _maintenance_snapshot(directory, project, update_volume, journal_name):
         if any(document["volumes"][name].get("name") != actual for name, actual in volumes.items()):
             raise UnsafeInventory()
     before = job.get("before")
-    if (not isinstance(before, dict) or set(before) != SERVICES
+    if (not isinstance(before, dict) or set(before) != set(old["services"])
             or any(not isinstance(before[name], dict)
-                   or before[name].get("image") != old["services"][name]["image"] for name in SERVICES)):
+                   or before[name].get("image") != old["services"][name]["image"] for name in before)):
         raise UnsafeInventory()
     captured = _json(directory / "captured.json")
     if captured != {"volumes": volumes, "services": before}:

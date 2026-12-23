@@ -27,13 +27,31 @@ SITE_REASONS = {
 }
 
 
-def site_status(result, status):
-    """Normalize a returned business failure even when the plugin transport succeeded."""
+def _tool_result(result):
     try:
-        data = json.loads(result) if isinstance(result, str) else result
-    except ValueError:
+        data = json.loads(result) if isinstance(result, str) and len(result) <= 2_000_000 else result
+    except (ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def tool_status(name, result, status):
+    """A successful RPC can still return a failed operation. Never inspect user text inside payloads."""
+    if status != "success":
         return status
-    return "error" if isinstance(data, dict) and data.get("status") == "error" else status
+    data = _tool_result(result)
+    if data.get("status") in ("error", "failed", "timeout", "rejected", "blocked") or data.get("ok") is False:
+        return "error"
+    if isinstance(result, str):
+        if result.startswith(f"error occurred when executing function {name}:"):
+            return "error"
+        if name in ("generate_image", "edit_image") and result.startswith("图片生成服务"):
+            return "error"
+    return status
+
+
+def site_status(result, status):
+    return tool_status("group_site", result, status)
 
 
 def details(value):
@@ -86,18 +104,18 @@ def tool_start(name, parameters, request_id):
         "arguments_digest": hashlib.sha256((str(request_id) + raw).encode()).hexdigest()[:24]})
 
 
-def tool_finish(result, started):
-    try:
-        value = json.loads(result) if isinstance(result, str) and len(result) <= 2_000_000 else result
-    except (ValueError, TypeError):
-        value = None
-    value = value if isinstance(value, dict) else {}
+def tool_finish(result, started, name=""):
+    value = _tool_result(result)
     io = value.get("io", {})
     io = io if isinstance(io, dict) else {}
     status = value.get("status")
     outcomes = {"error": "error", "failed": "error", "cancelled": "error", "canceled": "error",
         "ok": "ok", "confirmed": "ok", "success": "ok", "completed": "ok", "done": "ok", "ready": "ok", "unchanged": "unchanged"}
     outcome = outcomes.get(status, "unconfirmed") if isinstance(status, str) else "unconfirmed"
+    if tool_status(name, result, "success") == "error":
+        outcome = "error"
+    elif status in ("imported", "created", "sent"):
+        outcome = "ok"
     return details({"elapsed_ms": (time.monotonic() - started) * 1000,
         "site_reason": value.get("site_reason"),
         "outcome": outcome,

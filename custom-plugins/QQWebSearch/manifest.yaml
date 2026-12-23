@@ -44,10 +44,10 @@ spec:
     - name: request_timeout_seconds
       type: integer
       required: false
-      default: 65
+      default: 120
       label:
         en_US: Search timeout in seconds
-        zh_Hans: 搜索超时秒数（30 至 90）
+        zh_Hans: 搜索超时秒数（30 至 120）
   components:
     Tool:
       fromDirs:

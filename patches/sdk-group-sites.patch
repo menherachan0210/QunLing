@@ -5,7 +5,7 @@
                      "params": params or {},
                  },
 +                timeout=160 if action == "qunling_qq" and isinstance(params, dict)
-+                and params.get("operation") == "group_site" else 15,
++                and params.get("operation") in ("group_site", "analyze_images") else 15,
              )
          )["result"]
 --- a/.venv/Lib/site-packages/langbot_plugin/runtime/io/handlers/plugin.py
@@ -16,5 +16,5 @@
                  data,
 -                15,
 +                155 if data.get("action") == "qunling_qq" and isinstance(data.get("params"), dict)
-+                and data["params"].get("operation") == "group_site" else 15,
++                and data["params"].get("operation") in ("group_site", "analyze_images") else 15,
              )

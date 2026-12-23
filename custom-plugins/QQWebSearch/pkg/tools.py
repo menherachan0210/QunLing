@@ -174,7 +174,7 @@ async def find_images(plugin, context, query, *, api=None, source_urls=None, pur
         result = {"sources": [{"url": url, "title": "指定公开来源"} for url in source_urls]}
     else:
         context.claim("search", 3)
-        result = await search_web(config, query, images=True)
+        result = await context.live_search(search_web, config, query, images=True)
     # A bounded number of actual source pages; citations alone are not image URLs.
     async def source_page(source):
         url = source["url"]
@@ -388,9 +388,13 @@ async def execute(tool, action, params, query_id, query_uuid):
                 if freshness not in ("auto", "live"):
                     raise WebError("freshness 应为 auto 或 live。")
                 context.claim("search", 3)
+
+                async def live(config, question):
+                    return await context.live_search(search_web, config, question)
+
                 result = {
                     "status": "ok",
-                    **await knowledge.search(tool.plugin, api, query, freshness, search_web),
+                    **await knowledge.search(tool.plugin, api, query, freshness, live),
                 }
                 result["search_ref"] = tool.plugin.web_queries.remember_search(context, query, result)
                 for source in result["sources"]:

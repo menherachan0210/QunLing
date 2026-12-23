@@ -264,7 +264,7 @@ async def main():
         "api_base_url": provider["base_url"],
         "api_key": provider["api_keys"][0],
         "model_name": "gpt-6.1-sol",
-        "request_timeout_seconds": 65,
+        "request_timeout_seconds": 120,
         "vision_model_uuid": state["models"]["gpt-6.1-sol"],
     }
     schemas, guidance = definitions()

@@ -18,6 +18,29 @@ CONFIG = {
 }
 
 
+def test_timeout_defaults_and_explicit_settings():
+    no_override = {k: v for k, v in CONFIG.items() if k != "request_timeout_seconds"}
+    assert search.config_values(no_override)[-1] == 120
+    for seconds in (30, 65, 90, 120):
+        assert search.config_values({**CONFIG, "request_timeout_seconds": seconds})[-1] == seconds
+
+
+@pytest.mark.asyncio
+async def test_timeout_stops_a_second_paid_request_in_same_turn():
+    from pkg.context import QueryContext
+    from unittest.mock import AsyncMock
+    provider = AsyncMock(side_effect=[WebError("timeout", code="search_timeout"), {"sources": []}])
+    context = QueryContext(1, "one")
+    with pytest.raises(WebError) as first:
+        await context.live_search(provider, CONFIG, "first")
+    assert first.value.code == "search_timeout"
+    with pytest.raises(WebError) as second:
+        await context.live_search(provider, CONFIG, "rephrased")
+    assert second.value.code == "search_pending" and second.value.attempts == 0
+    provider.assert_awaited_once()
+    assert await QueryContext(2, "two").live_search(provider, CONFIG, "next") == {"sources": []}
+
+
 def citation(url="https://publisher.example/title", title="出版社"):
     return {"type": "url_citation", "url": url, "title": title}
 
@@ -314,7 +337,7 @@ async def test_invalid_query_never_calls_provider(monkeypatch, query):
         ("model_name", None),
         ("request_timeout_seconds", True),
         ("request_timeout_seconds", 29),
-        ("request_timeout_seconds", 91),
+        ("request_timeout_seconds", 121),
         ("request_timeout_seconds", float("nan")),
     ],
 )

@@ -63,10 +63,23 @@ def validate_operation(operation, args):
             raise AssetError("invalid_name", "文件扩展名应与生成格式一致。")
 
 
+def file_resource(store, scope, operation, args):
+    # The file inspector reports image metadata without decoding pixels. Archive,
+    # text and office parsers, extraction and actual vision keep their full limits.
+    if operation == "inspect" and isinstance(args, dict) and isinstance(args.get("asset_ref"), str):
+        try:
+            if store.small_image(scope, args["asset_ref"]):
+                return "image_inspect"
+        except (AssetError, OSError):
+            pass  # The normal scoped operation reports missing or invalid assets.
+    return "file"
+
+
 async def run_operation(store: AssetStore, scope: Scope, operation: str, args: dict) -> dict:
     from qunling.resource_gate import ResourceBusy, resource_slot
     try:
-        async with resource_slot("file"):
+        kind = await _disk(file_resource, store, scope, operation, args)
+        async with resource_slot(kind):
             return await _run_operation(store, scope, operation, args)
     except ResourceBusy:
         raise AssetError("resource_busy", "文件任务排队超时，尚未开始处理；稍后再试。") from None

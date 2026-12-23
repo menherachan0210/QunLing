@@ -193,6 +193,27 @@ def cleanup(engine, **kwargs):
     return run_cleanup(engine, **kwargs)
 
 
+@pytest.mark.parametrize("case", ["current", "unknown", "missing", "wrong_command", "missing_flag"])
+def test_retention_accepts_only_known_file_worker_topology(deployed, case):
+    engine, docker = deployed
+    active = engine_module.read(engine.active_path)
+    services = active["services"]
+    worker = docker.add_image(470, tags=[PROJECT + "-file-worker:active"])
+    if case != "missing_flag":
+        services["app"]["environment"] = {"QUNLING_EXTERNAL_FILE_WORKER": "1"}
+    if case != "missing":
+        services["file-worker"] = {"image": worker, "command": ["wrong" if case == "wrong_command" else "file-worker"]}
+    if case == "unknown":
+        services["unknown"] = {"image": worker}
+    engine_module.write(engine.active_path, active)
+    result = cleanup(engine)
+    assert worker in docker.images
+    if case == "current":
+        assert result["status"] == "completed" and not result["warnings"]
+    else:
+        assert result["status"] == "failed" and not docker.removed_images
+
+
 def test_deletes_only_old_successful_backups_and_keeps_two_recovery_snapshots(deployed):
     engine, docker = deployed
     oldest, old_image, obsolete_image = completed_job(engine, docker, 1)

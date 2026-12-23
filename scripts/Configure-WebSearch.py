@@ -40,7 +40,7 @@ def main():
             "model_name": config.get("model_name") or "gpt-6.1-sol",
             "vision_model_uuid": config.get("vision_model_uuid")
             or state["models"]["gpt-6.1-sol"],
-            "request_timeout_seconds": config.get("request_timeout_seconds", 65),
+            "request_timeout_seconds": config.get("request_timeout_seconds", 120),
         }
     )
     api.call("PUT", config_path, config)

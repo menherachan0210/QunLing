@@ -38,7 +38,7 @@ TOOL_CHOICES = {
     "gif_provider": ("image", {"image", "official", "custom"}),
     "gif_size": ("auto", {"auto", "256x256", "384x384", "512x512", "768x768", "1024x1024"}),
 }
-TOOL_LIMITS = {"image_timeout_seconds": (300, 30, 300), "search_timeout_seconds": (65, 30, 90),
+TOOL_LIMITS = {"image_timeout_seconds": (300, 30, 300), "search_timeout_seconds": (120, 30, 120),
                "gif_frame_count": (16, 2, 16), "gif_frame_duration_ms": (200, 20, 2000)}
 TOOL_FIELDS = set(TOOL_CHOICES) | set(TOOL_LIMITS) | {"search_base_url", "search_api_key", "search_provider"}
 

@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from qunling.activity import details, read_activity, tool_start, tool_finish
+from qunling.activity import details, read_activity, tool_start, tool_finish, tool_status
 from qunling.dialogue import Understanding, build_frame
 from qunling.dialogue_retrieval import collect
 from qunling.media_context import capture
@@ -95,6 +95,20 @@ def test_diagnostics_do_not_retain_raw_parameters_or_trust_invalid_numbers():
     assert "response_mode" not in result
     assert tool_start("file_workspace", {"operation": "import", "password": "private"}, "request")["operation"] == "import"
     assert "private" not in json.dumps(tool_start("file_workspace", {"password": "private"}, "request"))
+
+
+@pytest.mark.parametrize("name,payload", [
+    ("search_web", '{"status":"error","code":"search_timeout"}'),
+    ("file_task", {"status": "failed", "error_code": "budget"}),
+    ("qq_action", "error occurred when executing function qq_action: ActionCallError: timed out"),
+    ("edit_image", "图片生成服务明确拒绝了本次内容（HTTP 400，内容审核拒绝）。"),
+])
+def test_business_error_is_visible_in_both_monitoring_and_activity(name, payload):
+    import time
+    assert tool_status(name, payload, "success") == "error"
+    assert tool_finish(payload, time.monotonic(), name)["outcome"] == "error"
+    assert tool_status(name, {"status": "ok", "text": payload}, "success") == "success"
+    assert tool_status(name, {"status": "ok"}, "error") == "error"
 
 
 def test_tool_return_does_not_turn_pending_jobs_or_unknown_results_into_success():

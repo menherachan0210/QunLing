@@ -16,6 +16,41 @@ SCOPE = Scope("synthetic-workspace", "synthetic-bot", "group:synthetic", "synthe
 ARGS = {"format": "txt", "filename": "synthetic.txt", "payload": {"text": "synthetic"}}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("signature", [b"\xff\xd8\xff\xe0", b"\x89PNG\r\n\x1a\n"])
+async def test_small_image_check_runs_under_observed_low_memory(tmp_path, monkeypatch, signature):
+    from qunling.resource_gate import Pressure, ResourceGate, FileAdmission
+    monkeypatch.setenv("QUNLING_DATA_DIR", str(tmp_path))
+    jobs = JobService(tmp_path)
+    ref = jobs.assets.put(SCOPE, "test.bin", signature + bytes(820000))["asset_ref"]
+    item = jobs.submit(SCOPE, "inspect", {"asset_ref": ref}, "image-check")
+    sample = Pressure(1930, 350, local_available_mib=487)
+    gate = ResourceGate(tmp_path, sample=lambda: sample)
+    worker = jobs.worker(admission=FileAdmission(gate, classify=jobs.admission_kind))
+    try:
+        assert await worker.run_once() == 0
+        assert jobs.snapshot(SCOPE, item["task_id"])["attempts"] == 0
+        sample = Pressure(1930, 389, local_available_mib=487)
+        assert await worker.run_once() == 1
+        await worker.wait_idle()
+        result = jobs.snapshot(SCOPE, item["task_id"])
+        assert result["status"] == "completed" and result["attempts"] == 1
+        assert "vision_required" in result["result"]["capabilities"]
+    finally:
+        await worker.close()
+
+
+def test_file_worker_never_relaxes_heavy_parsers_or_trusts_names(tmp_path):
+    from qunling.processing import file_resource
+    jobs = JobService(tmp_path)
+    for data in (b"PK\x03\x04", b"%PDF-", b"not an image", b"\xff\xd8\xff" + bytes(4 << 20)):
+        ref = jobs.assets.put(SCOPE, "fake.jpg", data)["asset_ref"]
+        assert file_resource(jobs.assets, SCOPE, "inspect", {"asset_ref": ref}) == "file"
+    ref = jobs.assets.put(SCOPE, "small.jpg", b"\xff\xd8\xff")["asset_ref"]
+    assert file_resource(jobs.assets, SCOPE, "read", {"asset_ref": ref}) == "file"
+    assert file_resource(jobs.assets, replace(SCOPE, actor_id="other"), "inspect", {"asset_ref": ref}) == "file"
+
+
 def age_task(service, task_id, *, days=8):
     old = time.time() - days * 86400
     with sqlite3.connect(service.tasks.path) as db:

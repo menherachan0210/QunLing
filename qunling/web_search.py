@@ -38,9 +38,9 @@ def config_values(config):
     ):
         raise WebError("联网搜索服务尚未正确配置，请在本地插件设置检查地址和密钥。",
                        code="search_configuration_invalid", next_action="check_search_configuration")
-    timeout = config.get("request_timeout_seconds", 65)
-    if type(timeout) not in {int, float} or not 30 <= timeout <= 90:
-        raise WebError("联网搜索超时配置应在30至90秒之间。",
+    timeout = config.get("request_timeout_seconds", 120)
+    if type(timeout) not in {int, float} or not 30 <= timeout <= 120:
+        raise WebError("联网搜索超时配置应在30至120秒之间。",
                        code="search_configuration_invalid", next_action="check_search_configuration")
     return base, key, model, timeout
 

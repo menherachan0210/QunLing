@@ -26,7 +26,9 @@ SDK/Runtime 上游基线是 `v0.7.11` 对应提交 `e10d8385b2843a25e30219f9153f
 
 `host-tool-password-redaction.patch` 修改工具监控参数的序列化，递归遮蔽 `password` 字段，并处理以 JSON 字符串提供的嵌套参数。只处理写入 `monitoring_tool_calls` 的副本，不改变实际工具调用参数或用户聊天文本；这不代表群消息、模型上下文或聊天历史中的密码会被删除。该 Host 修改沿用 Apache-2.0 许可。
 
-`host-site-outcomes.patch` 将群网站工具明确返回的业务错误计入监控失败，不记录额外的输入、图片或凭据。
+`host-monitoring-health.patch` 在 `host-site-outcomes.patch` 基础上将工具明确返回的业务错误计入监控失败。日常监控清理按批次提交并使用 SQLite 被动检查点，避免在服务运行期间重写整个数据库。
+
+`sdk-group-sites.patch` 为群网站和图片分析保留独立的调用等待时间。旧版补丁通过 `scripts/runtime-patch-versions` 进行完整性校验后升级。
 
 `host-proactive-chat.patch` 为可信 OneBot 消息入口、显式提问结束和成功发送增加可选钩子，并提供要求当前工作区资源管理权限的按机器人自由对话设置及群列表接口。独立判断调度、短期上下文、预算与配置实现位于 `/opt/qq-ai-bot/qunling/proactive/`；不修改原来的 `@` 触发授权，不开放工具调用，也不在安装时开启任何群。该 Host 修改沿用 Apache-2.0 许可。
 

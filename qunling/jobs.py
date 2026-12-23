@@ -12,7 +12,7 @@ import tempfile
 import time
 
 from qunling.assets import AssetError, AssetStore
-from qunling.processing import run_operation, validate_operation
+from qunling.processing import file_resource, run_operation, validate_operation
 from qunling.outbox import Outbox
 from qunling.scope import Scope
 from qunling.tasks import ErrorCode, ErrorInfo, TaskConflict, TaskFailure, TaskStatus, TaskStore, TaskWorker
@@ -189,6 +189,8 @@ class JobService:
                 error_code=task.error.code.value, error=_ERROR_TEXT[task.error.code.value],
                 retryable=task.error.retryable,
             )
+            if task.error.code == ErrorCode.BUDGET and task.attempts == 0:
+                value.update(stage="queue_expired", error="文件任务排队时未获得资源，尚未开始处理。请稍后重试。")
         if task.status == TaskStatus.COMPLETED:
             value["result"] = self._read(scope, task_id, "result")
         elif task.status == TaskStatus.FAILED and self._path(scope, task_id, "result").is_file():
@@ -289,6 +291,13 @@ class JobService:
             raise TaskFailure(ErrorInfo(code)) from None
         except (KeyError, TypeError):
             raise TaskFailure(ErrorInfo(ErrorCode.INVALID_INPUT)) from None
+
+    def admission_kind(self, task):
+        try:
+            payload = self._read(task.scope, task.id, "payload")
+        except AssetError:
+            return "file"
+        return file_resource(self.assets, task.scope, payload.get("operation"), payload.get("args"))
 
     def worker(self, *, concurrency: int = 2, admission=None) -> TaskWorker:
         return TaskWorker(
