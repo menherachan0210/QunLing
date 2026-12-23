@@ -15,7 +15,8 @@ from urllib.parse import urlsplit
 import zipfile
 
 from qunling.assets import data_root
-from qunling.site_files import IMAGE_LIMIT, NAME, SiteError, amend, bundle, encoded
+from qunling.site_files import (CODING_LEVELS, DEFAULT_CODING_LEVEL, IMAGE_LIMIT, NAME, PAGE_LIMIT,
+                                SiteError, amend, bundle, encoded, render_page)
 
 HISTORY = 20
 SITE_BYTES = 128 * 1024 * 1024
@@ -110,6 +111,7 @@ class Sites:
     def __init__(self, workspace, bot, root=None):
         if not workspace or not bot:
             raise SiteError("无法确定工作区或机器人。", 403)
+        self.workspace = str(workspace)
         self.tenant = hashlib.sha256(json.dumps([str(workspace), str(bot)]).encode()).hexdigest()
         self.path = Path(root or data_root()) / "group-sites.sqlite3"
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -125,6 +127,15 @@ class Sites:
                     site TEXT, sha TEXT, data BLOB, PRIMARY KEY(site,sha));
                 CREATE TABLE IF NOT EXISTS receipts (
                     site TEXT, request TEXT, updated REAL, PRIMARY KEY(site,request));
+                CREATE TABLE IF NOT EXISTS failed_site_jobs (
+                    site TEXT, actor TEXT, mid TEXT, revision INTEGER, preview INTEGER,
+                    notice_hash BLOB, refs TEXT, updated REAL, PRIMARY KEY(site,actor,mid));
+                CREATE TABLE IF NOT EXISTS site_outcomes (
+                    instance TEXT, site TEXT, updated REAL, reason TEXT, number INTEGER);
+                CREATE INDEX IF NOT EXISTS site_outcome_scope ON site_outcomes(instance,site,updated);
+                CREATE TABLE IF NOT EXISTS coder_settings (
+                    tenant TEXT PRIMARY KEY, revision INTEGER NOT NULL, level TEXT NOT NULL,
+                    auto_escalate INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS site_pages (
                     site TEXT, number INTEGER, path TEXT, html_gzip BLOB NOT NULL,
                     PRIMARY KEY(site,number,path));
@@ -138,7 +149,56 @@ class Sites:
         db.execute(f"PRAGMA max_page_count={TOTAL_BYTES // page}")
         return db
 
-    def candidate(self, group, values, get_image):
+    def coder_settings(self, values=None):
+        """One independent policy per workspace and bot, outside page revisions."""
+        if values is not None and (
+            not isinstance(values, dict) or set(values) != {"revision", "level", "auto_escalate"}
+            or type(values["revision"]) is not int or values["revision"] < 0
+            or values["level"] not in CODING_LEVELS or type(values["auto_escalate"]) is not bool
+        ):
+            raise SiteError("编程推理设置无效，请检查等级和自动提升选项。")
+        with closing(self.connect()) as db, db:
+            if values is not None:
+                db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM coder_settings WHERE tenant=?", (self.tenant,)).fetchone()
+            current = (dict(revision=row["revision"], level=row["level"], auto_escalate=bool(row["auto_escalate"]))
+                       if row else dict(revision=0, level=DEFAULT_CODING_LEVEL, auto_escalate=True))
+            if values is None or values == current:
+                return current
+            if values["revision"] != current["revision"]:
+                raise SiteError("编程推理设置已在其他页面变化，请刷新后再修改。", 409)
+            revision = current["revision"] + 1
+            db.execute("INSERT OR REPLACE INTO coder_settings VALUES(?,?,?,?)",
+                       (self.tenant, revision, values["level"], int(values["auto_escalate"])))
+            return {**values, "revision": revision}
+
+    def outcome(self, instance, group, reason, number=0):
+        """Background completion is independent of the already closed chat request."""
+        now = time.time()
+        with closing(self.connect()) as db, db:
+            db.execute("DELETE FROM site_outcomes WHERE updated<?", (now - 86400,))
+            db.execute("INSERT INTO site_outcomes VALUES(?,?,?,?,?)",
+                       (instance, self.tenant + ":" + group, now, reason, number))
+
+    def record_failure(self, group, actor, mid, revision, preview, notice, references):
+        """Keep evidence of terminal failures separately from successful write receipts."""
+        key = self.tenant + ":" + group
+        now = time.time()
+        with closing(self.connect()) as db, db:
+            db.execute("DELETE FROM failed_site_jobs WHERE updated<?", (now - 86400,))
+            db.execute("""INSERT OR REPLACE INTO failed_site_jobs
+                          SELECT site,?,?,?,?,?,?,? FROM sites
+                          WHERE site=? AND json_extract(state,'$.revision')=?""",
+                       (actor, mid, revision, int(preview), hashlib.sha256(notice.strip().encode()).digest(),
+                        json.dumps(references), now, key, revision))
+
+    def failed_job(self, group, actor, mid, revision, after, before):
+        with closing(self.connect()) as db:
+            return db.execute("""SELECT preview,notice_hash,refs FROM failed_site_jobs
+                                 WHERE site=? AND actor=? AND mid=? AND revision=? AND updated>? AND updated<=?""",
+                              (self.tenant + ":" + group, actor, mid, revision, after, before)).fetchone()
+
+    def candidate(self, group, values, get_image, *, compare=False):
         """Prepare syntax checks without holding a write lock during RPC."""
         if not isinstance(group, str) or not re.fullmatch("[1-9][0-9]{3,19}", group):
             raise SiteError("群号无效。")
@@ -152,7 +212,8 @@ class Sites:
             number = site["draft"] or site["live"]
             version = db.execute("SELECT * FROM versions WHERE site=? AND number=?", (key, number)).fetchone()
             previous = restore_files(db, key, version)
-        return amend(previous, values.get("edits"), get_image)
+        candidate = amend(previous, values.get("edits"), get_image)
+        return (previous, candidate) if compare else candidate
 
     def page(self, *, host="", link="", password="", console=False, path="index.html"):
         """Lookup by exact virtual host or unguessable link, never by a QQ ID."""
@@ -306,6 +367,7 @@ class Sites:
             else:
                 raise SiteError("不支持该网站操作。")
             site.update(revision=site["revision"] + 1, updated=now)
+            db.execute("DELETE FROM failed_site_jobs WHERE site=?", (key,))
             sync_pages(db, key, site)
             db.execute("""INSERT INTO sites(site,tenant,host,public,preview,state) VALUES(?,?,?,?,?,?)
                        ON CONFLICT(site) DO UPDATE SET host=excluded.host,public=excluded.public,
@@ -330,16 +392,28 @@ class Sites:
                                                  WHERE site=? ORDER BY number DESC""", (key,))]
         current = site["draft"] or site["live"]
         names = []
+        entry = []
         sizes = {}
         if current:
             version = lookup(current)
-            names = list(json.loads(version["source"])) + list(json.loads(version["images"]))
+            source, images = json.loads(version["source"]), json.loads(version["images"])
+            names = list(source) + list(images)
+            if action == "inspect":
+                # The compiler resolves relative paths and CSS references. No image
+                # bytes are needed to distinguish live resources from leftover files.
+                try:
+                    page = render_page({**source, **dict.fromkeys(images, b"")}, "index.html", PAGE_LIMIT)
+                    entry = ["index.html", *sorted(page.resources)]
+                except SiteError:
+                    pass  # Let the author inspect and repair older, incompatible pages.
             sizes = dict(db.execute("""SELECT j.key, length(m.data) FROM json_each(?) j
                                     JOIN media m ON m.site=? AND m.sha=j.value""", (version["images"], key)))
         result = {k: site[k] for k in ("revision", "enabled", "policy", "host", "draft", "live", "count", "updated")}
         result.update(protected=bool(site["password"]), files=names, history=history,
                       image_sizes=sizes, image_remaining=IMAGE_LIMIT - sum(sizes.values()),
                       used=used, limit=SITE_BYTES, views=row["views"] if row else 0)
+        if action == "inspect":
+            result["entry_files"] = entry
         if site["enabled"]:
             base = "https://" + site["host"] if site["host"] else site["origin"]
             for field, pointer in (("preview", "draft"), ("public", "live")):

@@ -31,17 +31,17 @@ class SiteJobs:
             return None
         return {"phase": job.phase, "seconds": int(time.monotonic() - job.created)}
 
-    def submit(self, owner, query, references, run):
+    def submit(self, owner, query, references, run, *, on_failure=None):
         # Owner is the Host's (instance, workspace, generation, bot, group, member).
         key = owner[:-1]
         if key in self.active:
-            raise SiteError("本群的网站正在后台编程，请等现有任务完成。本次没有重复提交。", 409)
+            raise SiteError("本群的网站正在后台编程，请等现有任务完成。本次没有重复提交。", 409, reason="busy")
         if len(self.active) >= 8:
-            raise SiteError("网站编程队列已满，本次没有提交。", 503)
+            raise SiteError("网站编程队列已满，本次没有提交。", 503, reason="busy")
         job = Job(owner, time.monotonic())
         self.active[key] = job
         # Do not inherit a foreground DB transaction, tool timeout or recall guard.
-        job.task = asyncio.create_task(self._execute(job, query, references, run),
+        job.task = asyncio.create_task(self._execute(job, query, references, run, on_failure),
                                        name="group-site-code", context=contextvars.Context())
 
         def finished(task):
@@ -53,7 +53,7 @@ class SiteJobs:
         job.task.add_done_callback(finished)
         return job
 
-    async def _execute(self, job, query, references, run):
+    async def _execute(self, job, query, references, run, on_failure):
         keys = query_keys(query) | {("group", str(query.launcher_id), mid) for mid in references}
         with protect(query.adapter, keys):
             async with self.slot:
@@ -62,6 +62,8 @@ class SiteJobs:
                     message = await run(job)
                 except SiteError as error:
                     message = "这次网页没能提交。" + str(error)
+                    if on_failure and not job.cancelled():
+                        await asyncio.to_thread(on_failure, message)
                 except Exception:
                     message = "网站编程未完成，未确认发布。请先查看当前网站版本。"
             job.phase = "notifying"

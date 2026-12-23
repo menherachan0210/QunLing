@@ -117,12 +117,14 @@ async def workspace(plugin, api, context, scope, store, params):
             result = {**result, "delivery_status": delivery["status"], "delivery": delivery}
         return result
     jobs = JobService(data_root())
+    if not jobs.worker_ready():
+        raise AssetError("worker_unavailable", "文件处理服务离线，本次未提交新任务。请稍后再试，无需轮询。")
     submitted = jobs.submit(scope, operation, args, context["request_key"])
     task_id = submitted.get("task_id", submitted.get("id"))
     if deliver:
         jobs.attach_delivery(scope, task_id, context["request_key"], context.get("host_route"))
     result = await jobs.wait(
-        scope, task_id, seconds=15,
+        scope, task_id, seconds=15, check_worker=True,
         before=context["created"], request_key=context["request_key"],
     )
     return _task_result(result, store, scope, context)
@@ -150,7 +152,7 @@ async def tasks(context, scope, params):
         if type(seconds) is not int or not 0 <= seconds <= 15:
             raise AssetError("invalid_parameters", "wait_seconds 应为 0 至 15。")
         return _task_result(await jobs.wait(
-            scope, params["task_id"], seconds=seconds,
+            scope, params["task_id"], seconds=seconds, check_worker=True,
             before=context["created"], request_key=context["request_key"]),
                             AssetStore.from_env(), scope, context)
     raise AssetError("invalid_parameters", "未知任务操作。")

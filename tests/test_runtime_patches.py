@@ -347,7 +347,8 @@ def test_patch_allowlist_excludes_plugin_source_patches():
     assert ("host-qq-display-mention.patch", "host", False) in patcher.PATCHES
     assert ("host-group-sites.patch", "host", False) in patcher.PATCHES
     assert ("sdk-group-sites.patch", "sdk", False) in patcher.PATCHES
-    assert len(names) == 53
+    assert ("host-site-outcomes.patch", "host", False) in patcher.PATCHES
+    assert len(names) == 54
     assert 'host-voice.patch' in names
     assert "host-qq-task-isolation.patch" in names
     assert "host-model-usage.patch" in names

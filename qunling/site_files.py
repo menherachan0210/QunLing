@@ -10,12 +10,16 @@ from qunling.assets import image_name
 
 
 class SiteError(ValueError):
-    def __init__(self, message, status=400):
+    def __init__(self, message, status=400, *, reason=""):
         super().__init__(message)
         self.status = status
+        self.reason = reason or {403: "permission", 409: "conflict", 503: "unavailable",
+                                 504: "timeout"}.get(status, "invalid")
 
 
 SOURCE_LIMIT = 512 * 1024
+CODING_LEVELS = ("low", "medium", "high", "xhigh")
+DEFAULT_CODING_LEVEL = "high"
 SINGLE_IMAGE_LIMIT = 8 * 1024 * 1024
 IMAGE_LIMIT = 12 * 1024 * 1024
 PAGE_LIMIT = 20 * 1024 * 1024
@@ -99,6 +103,7 @@ class Page(HTMLParser):
         self.in_script = False
         self.scripts = []
         self.styles = []
+        self.resources = set()
 
     def add(self, value):
         self.remaining -= len(value.encode())
@@ -114,6 +119,7 @@ class Page(HTMLParser):
 
     def uri(self, path, kind, relative_to=None):
         path = self.local(path, relative_to or self.path)
+        self.resources.add(path)
         mime = MIME.get(path.split(".")[-1], "")
         if path not in self.files or not mime.startswith(kind):
             raise SiteError("引用了外部地址或找不到对应文件，请只用同目录的素材、JS 和 CSS。")

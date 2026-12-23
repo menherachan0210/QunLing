@@ -12,7 +12,28 @@ import time
 from qunling.qq_capabilities import OPS as QQ_OPERATIONS
 
 OPERATIONS = frozenset({"list", "import", "inspect", "read", "search", "extract", "create",
-    "delete", "status", "cancel", "send", "download", "images", "text", "start", "resume"}) | frozenset(QQ_OPERATIONS)
+    "delete", "status", "cancel", "send", "download", "images", "text", "start", "resume",
+    "code", "edit", "publish", "source", "discard", "rollback"}) | frozenset(QQ_OPERATIONS)
+
+SITE_REASONS = {
+    "intent": "未确认修改意图", "judge": "意图服务不可用", "permission": "操作权限未通过",
+    "conflict": "版本冲突或操作失效", "busy": "编程任务繁忙", "timeout": "连接或静态检查超时",
+    "invalid": "请求或素材不符合要求", "unavailable": "服务暂不可用", "generation": "编程服务未生成结果",
+    "validation": "代码静态检查失败", "needs_input": "核心要求需要补充素材或澄清",
+    "mismatch": "实现偏离核心需求", "regression": "原有功能可能丢失", "review": "无法完成需求复核",
+    "browser": "浏览器运行检查失败", "browser_unavailable": "浏览器检查服务未完成验证",
+    "cancelled": "任务取消", "unknown": "未确认执行结果",
+    "published": "已发布", "preview": "已保存预览", "queued": "已受理，尚未确认完成",
+}
+
+
+def site_status(result, status):
+    """Normalize a returned business failure even when the plugin transport succeeded."""
+    try:
+        data = json.loads(result) if isinstance(result, str) else result
+    except ValueError:
+        return status
+    return "error" if isinstance(data, dict) and data.get("status") == "error" else status
 
 
 def details(value):
@@ -29,6 +50,8 @@ def details(value):
     for key, allowed in enums.items():
         if isinstance(value.get(key), str) and value[key] in allowed:
             result[key] = value[key]
+    if isinstance(value.get("site_reason"), str) and value["site_reason"] in SITE_REASONS:
+        result["site_reason"] = value["site_reason"]
     for key in ("call_id", "arguments_digest", "target_message_id"):
         if isinstance(value.get(key), str) and re.fullmatch(r"[a-zA-Z0-9_.:@-]{1,160}", value[key]):
             result[key] = value[key]
@@ -76,6 +99,7 @@ def tool_finish(result, started):
         "ok": "ok", "confirmed": "ok", "success": "ok", "completed": "ok", "done": "ok", "ready": "ok", "unchanged": "unchanged"}
     outcome = outcomes.get(status, "unconfirmed") if isinstance(status, str) else "unconfirmed"
     return details({"elapsed_ms": (time.monotonic() - started) * 1000,
+        "site_reason": value.get("site_reason"),
         "outcome": outcome,
         "cache": io.get("cache", "unknown"), "downloaded_bytes": io.get("downloaded_bytes"),
         "items": io.get("items")})
@@ -113,12 +137,29 @@ def read_activity(instance, workspace, bot, group, *, minutes=60, limit=20, now=
             if info.get("kind") == "tool" and info.get("call_id"):
                 finished[info["call_id"]] = {"at": event["at"], "tool": event.get("tool", ""),
                     **{key: info[key] for key in ("operation", "outcome", "cache", "elapsed_ms", "downloaded_bytes") if key in info}}
+                if event.get("tool") == "group_site" and "site_reason" in info:
+                    finished[info["call_id"]]["detail"] = SITE_REASONS[info["site_reason"]]
             if event.get("phase") == "delivered":
                 finished["reply_delivery"] = {"at": event["at"], "tool": "send_reply", "operation": "send", "outcome": "ok"}
         if any(event.get("phase") == "tool_wait" for event in events) and not any(
                 event.get("details", {}).get("kind") == "tool" for event in events):
             legacy = True
         operations.extend(finished.values())
+    site_db = Path(root) / "group-sites.sqlite3"
+    if site_db.is_file() and not site_db.is_symlink():
+        tenant = hashlib.sha256(json.dumps([workspace, bot]).encode()).hexdigest()
+        try:
+            from contextlib import closing
+            with closing(sqlite3.connect(site_db.as_uri() + "?mode=ro", uri=True, timeout=.15)) as db:
+                for at, reason, version in db.execute(
+                        "SELECT updated,reason,number FROM site_outcomes WHERE instance=? AND site=? "
+                        "AND updated>=? ORDER BY updated DESC LIMIT ?", (instance, tenant + ":" + group,
+                                                                        now - minutes * 60, limit + 1)):
+                    operations.append(dict(at=at, tool="group_site", operation="background",
+                                           outcome="ok" if reason in ("preview", "published") else "error",
+                                           detail=SITE_REASONS.get(reason, "未确认"), version=version))
+        except sqlite3.Error:
+            legacy = True
     operations.sort(key=lambda item: item["at"], reverse=True)
     return {"available": True, "sampled_at": now, "window_minutes": minutes,
         "operations": operations[:limit], "truncated": len(rows) > 200 or len(operations) > limit,

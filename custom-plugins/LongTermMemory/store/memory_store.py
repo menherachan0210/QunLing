@@ -827,7 +827,8 @@ class MemoryStore:
         memory console can show "what the bot actually remembered last turn"
         without depending on log scraping or the live query lifecycle.
         """
-        await self._write_json(self._injection_snapshot_key(scope_key), snapshot, scope_key)
+        data = json.dumps(snapshot, ensure_ascii=False).encode("utf-8")
+        await self._writes.replace_injection_snapshot(self.plugin, scope_key, data)
 
     async def get_injection_snapshot(self, scope_key: str) -> dict[str, Any] | None:
         snapshot = await self._read_json(self._injection_snapshot_key(scope_key))

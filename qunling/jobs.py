@@ -20,6 +20,7 @@ from qunling.tasks import ErrorCode, ErrorInfo, TaskConflict, TaskFailure, TaskS
 MAX_PAYLOAD_BYTES = 528 * 1024  # Validated args are <=512 KiB; envelope overhead only.
 MAX_RESULT_BYTES = 128 * 1024
 _TASK_ID = re.compile(r"[0-9a-f]{32}")
+WORKER_HEARTBEAT = ".file-worker-heartbeat"
 _ERROR_TEXT = {
     "network": "网络暂不可用。", "timeout": "文件处理超时。",
     "rate_limit": "服务暂时限流。", "service": "处理服务暂不可用。",
@@ -47,6 +48,14 @@ class JobService:
         self.jobs.mkdir(mode=0o700, exist_ok=True)
         if self.jobs.is_symlink():
             raise AssetError("invalid_storage", "任务存储目录不可用。")
+
+    def worker_ready(self) -> bool:
+        # The plugin and daemon share data, but have separate /tmp and PID namespaces.
+        path = self.root / WORKER_HEARTBEAT
+        try:
+            return path.is_file() and not path.is_symlink() and 0 <= time.time() - path.stat().st_mtime < 30
+        except OSError:
+            return False
 
     def _path(self, scope: Scope, task_id: str, kind: str) -> Path:
         if not isinstance(scope, Scope) or not isinstance(task_id, str) or not _TASK_ID.fullmatch(task_id):
@@ -203,7 +212,8 @@ class JobService:
                     break
         return result
 
-    async def wait(self, scope: Scope, task_id: str, *, seconds: float = 10, before=None, request_key=None) -> dict:
+    async def wait(self, scope: Scope, task_id: str, *, seconds: float = 10, before=None, request_key=None,
+                   check_worker: bool = False) -> dict:
         if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 0 <= seconds <= 15:
             raise ValueError("Invalid job wait duration")
         deadline = time.monotonic() + seconds
@@ -213,6 +223,10 @@ class JobService:
                 return value
             if value["status"] == "waiting" and not value.get("retryable", False):
                 return value
+            if check_worker and not self.worker_ready():
+                return {**value, "task_status": value["status"], "status": "error",
+                        "error_code": "worker_unavailable",
+                        "error": "文件处理服务离线，已有任务仍保留。请停止轮询，服务恢复后查询原任务，勿重复提交。"}
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return value

@@ -6,6 +6,7 @@ import base64
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -20,7 +21,7 @@ from qunling.assets import AssetError, AssetStore
 from qunling.capture import capture_message
 from qunling.delivery import HostDelivery
 from qunling.integration import CONTEXT_KEY, query_context
-from qunling.jobs import JobService
+from qunling.jobs import JobService, WORKER_HEARTBEAT
 from qunling.scope import Scope
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,6 +66,32 @@ async def test_workspace_rejects_removed_local_gif_generation_without_creating_j
 
 
 @pytest.mark.asyncio
+async def test_offline_worker_rejects_new_work_and_stops_polling_existing_jobs(env):
+    service = JobService(env.root)
+    args = {"format": "txt", "filename": "sample.txt", "payload": {"text": "sample"}}
+    with pytest.raises(AssetError) as error:
+        await env.module.workspace(env.plugin, env.api, env.context, env.scope, env.store, {
+            "operation": "create", "arguments": args, "deliver": True,
+        })
+    assert error.value.code == "worker_unavailable"
+    assert not service.list(env.scope)
+    task = service.submit(env.scope, "create", args, env.context["request_key"])
+    heartbeat = env.root / WORKER_HEARTBEAT
+    heartbeat.touch()
+    os.utime(heartbeat, (1, 1))
+    params = {"action": "status", "task_id": task["task_id"], "wait_seconds": 15}
+    offline = await asyncio.wait_for(env.module.tasks(env.context, env.scope, params), timeout=2)
+    assert offline["task_id"] == task["task_id"] and offline["task_status"] == "pending"
+    assert offline["error_code"] == "worker_unavailable" and "_qunling_task" not in offline
+    heartbeat.touch()
+    active = await env.module.tasks(env.context, env.scope, {**params, "wait_seconds": 0})
+    assert active["_qunling_task"]["can_continue"]
+    heartbeat.unlink()
+    service.cancel(env.scope, task["task_id"])
+    assert (await env.module.tasks(env.context, env.scope, params))["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
 async def test_upload_read_correct_export_and_send_real_bytes(env):
     module = env.module
     listing = await module.workspace(env.plugin, env.api, env.context, env.scope, env.store, {"operation": "list"})
@@ -76,6 +103,7 @@ async def test_upload_read_correct_export_and_send_real_bytes(env):
     })
     service = JobService(env.root)
     worker = service.worker()
+    (env.root / WORKER_HEARTBEAT).touch()
     stop = asyncio.Event()
     runner = asyncio.create_task(worker.serve(stop))
     try:
@@ -124,6 +152,7 @@ async def test_chinese_ranking_xlsx_is_generated_and_delivered_as_a_real_workboo
             [3, "=HYPERLINK(\"https://example.invalid\")", "这是名称文本", "保留原文"]]
     jobs = JobService(env.root)
     worker = jobs.worker()
+    (env.root / WORKER_HEARTBEAT).touch()
     stop = asyncio.Event()
     runner = asyncio.create_task(worker.serve(stop))
     try:
@@ -249,6 +278,7 @@ async def test_later_same_actor_task_cannot_leak_or_grant_results_to_old_questio
 @pytest.mark.asyncio
 async def test_old_and_current_request_jobs_remain_accessible(env):
     service = JobService(env.root)
+    (env.root / WORKER_HEARTBEAT).touch()
     service.tasks.clock = lambda: env.context["created"] - 10
     previous = service.submit(env.scope, "create", {
         "format": "txt", "filename": "之前任务.txt", "payload": {"text": "previous"},

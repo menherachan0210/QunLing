@@ -1,0 +1,12 @@
+--- a/src/langbot/pkg/api/http/service/monitoring.py
++++ b/src/langbot/pkg/api/http/service/monitoring.py
+@@ -683,6 +683,9 @@
+     ) -> str:
+         """Record a tool call."""
++        if tool_name == 'group_site':
++            from qunling.activity import site_status
++            status = site_status(result, status)
+         workspace_uuid = self._require_write_context(context)
+         context_message = await self._get_message_for_tool_context(
+             context,
+             message_id=message_id,

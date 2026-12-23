@@ -116,6 +116,8 @@ def sites(manager, values):
     from qunling.group_sites import Sites, SiteError
     store = Sites('offline', 'browser')
     try:
+        if values['action'] == 'coder_settings':
+            return {'config': store.coder_settings(values.get('config')), 'available': True}
         if values['action'] == 'resource':
             if values['link'] == 'f' * 40:
                 # A valid, unoptimized PNG keeps the rendered document above

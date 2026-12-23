@@ -262,6 +262,49 @@ async def test_restart_refuses_writes_until_persisted_fences_can_be_read(persist
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("committed", [False, True])
+async def test_snapshot_failure_does_not_freeze_other_memory_writes(committed, monkeypatch):
+    storage = StorageFixture()
+    store = MemoryStore(plugin=storage)
+    write = storage.set_plugin_storage
+
+    async def lost_reply(key, data):
+        if key == "inj:scope-a":
+            if committed:
+                await write(key, data)
+            raise RuntimeError("lost reply")
+        await write(key, data)
+
+    monkeypatch.setattr(storage, "set_plugin_storage", lost_reply)
+    with pytest.raises(RuntimeError, match="lost reply"):
+        await store.save_injection_snapshot("scope-a", {"turn": 1})
+    assert not store.is_fenced("scope-a")
+    await audit(store, "scope-a")
+    monkeypatch.setattr(storage, "set_plugin_storage", write)
+    restarted = MemoryStore(plugin=storage)
+    await restarted.save_injection_snapshot("scope-a", {"turn": 2})
+    assert await restarted.get_injection_snapshot("scope-a") == {"turn": 2}
+
+
+@pytest.mark.asyncio
+async def test_cancelled_snapshot_settles_before_next_turn():
+    storage = StorageFixture()
+    store = MemoryStore(plugin=storage)
+    started, release = storage.stall_write("inj:scope-a")
+    first = asyncio.create_task(store.save_injection_snapshot("scope-a", {"turn": 1}))
+    await started.wait()
+    first.cancel()
+    second = asyncio.create_task(store.save_injection_snapshot("scope-a", {"turn": 2}))
+    await asyncio.sleep(0)
+    assert not first.done() and not second.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    await second
+    assert await store.get_injection_snapshot("scope-a") == {"turn": 2}
+
+
+@pytest.mark.asyncio
 async def test_ambiguous_host_write_fences_only_that_scope_and_survives_restart():
     storage = StorageFixture()
     store = MemoryStore(plugin=storage)
@@ -284,6 +327,8 @@ async def test_ambiguous_host_write_fences_only_that_scope_and_survives_restart(
     restarted = MemoryStore(plugin=storage)
     with pytest.raises(RuntimeError, match="fenced"):
         await audit(restarted, "scope-a")
+    with pytest.raises(RuntimeError, match="fenced"):
+        await restarted.save_injection_snapshot("scope-a", {"turn": 2})
     assert not restarted.is_fenced("scope-b")
     await audit(restarted, "scope-b")
 

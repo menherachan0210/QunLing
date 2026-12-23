@@ -259,6 +259,22 @@ class BindingWrites:
             raise failure
         return task.result()
 
+    @staticmethod
+    async def replace_injection_snapshot(plugin, scope_key, data):
+        """Settle the display-only snapshot under the caller's serialized lock.
+
+        No later mutation depends on its prior value. A lost acknowledgement
+        can leave the console stale until the next turn, but must never fence
+        profiles, audit entries or other durable records for the entire group.
+        """
+        cancelled, failure = await _settle_commit(
+            asyncio.create_task(plugin.set_plugin_storage(f"inj:{scope_key}", data))
+        )
+        if cancelled:
+            raise asyncio.CancelledError
+        if failure is not None:
+            raise failure
+
     async def fence(self, plugin, identity, reason):
         """Mark one memory scope as requiring reconciliation.
 

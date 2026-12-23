@@ -28,6 +28,7 @@ spec:
     Identity and group are fixed by the current request. This is a read-only operational summary, never a raw server log or other groups' history.
     Cache hits are not new downloads. A listed tool name does not imply that its download or delivery succeeded; use operation/outcome and confirmed receipts.
     Respect sampled_at, window_minutes, truncated and availability. Missing or legacy records cannot prove that an operation never occurred.
+    For group_site use detail and the background result with its version. Acceptance is pending. Only report reasons present in the evidence. Never infer a permission denial from an error or an inspect operation.
     For detailed file task progress use file_task list/status within the existing task ownership permissions.
     This supplies facts only; intent, tone and whether to participate still follow the current group communication settings.
 execution:

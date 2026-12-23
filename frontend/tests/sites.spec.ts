@@ -1,5 +1,47 @@
 import { test, expect } from "@playwright/test";
 
+test("only the published domain persists progress across tabs", async ({
+  context, request, baseURL,
+}) => {
+  const host = "game.example.org";
+  const origin = "https://" + host;
+  const manage = async (action: string, values: Record<string, unknown>) => {
+    const res = await request.post("/api/sites", {
+      headers: { Authorization: "Bearer offline-console-test", Origin: baseURL! },
+      data: { action, group_id: "90009", ...values },
+    });
+    expect(res.ok(), await res.text()).toBeTruthy();
+    return res.json();
+  };
+  const saved = await manage("save", { revision: 0, enabled: true, policy: "auto", host });
+  const edits = [{ path: "index.html", content: `<p id="progress"></p><script>
+    const output = document.querySelector("#progress");
+    try {
+      output.textContent = localStorage.getItem("level") || "1";
+      localStorage.setItem("level", "2");
+    } catch (error) { output.textContent = error.name; }
+  </script>` }];
+  const first = await manage("edit", { revision: saved.revision, edits });
+  const live = await manage("publish", { revision: first.revision, number: first.draft });
+  const draft = await manage("edit", {
+    revision: live.revision,
+    edits: [{ path: "index.html", find: "<script>", replace: "<h1>Draft</h1><script>" }],
+  });
+  // Preserve the real CSP from the local HTTP server under a synthetic HTTPS origin.
+  await context.route(origin + "/**", async (route) => {
+    const response = await request.get(new URL(route.request().url()).pathname, {
+      headers: { Host: host, "Accept-Encoding": "identity" },
+    });
+    await route.fulfill({ response });
+  });
+  for (const [path, value] of [["/", "1"], [draft.preview_path, "SecurityError"], ["/", "2"]]) {
+    const tab = await context.newPage();
+    await tab.goto(origin + path);
+    await expect(tab.locator("#progress")).toHaveText(value);
+    await tab.close();
+  }
+});
+
 for (const javaScriptEnabled of [true, false]) {
   test(`mobile opens static pages directly, JS ${javaScriptEnabled}`, async ({ browser, baseURL }) => {
     const page = await browser.newPage({

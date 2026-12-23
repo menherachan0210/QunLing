@@ -1,7 +1,31 @@
 from unittest.mock import Mock
+from threading import RLock
 
 from test_public_setup_server import endpoint, headers
 from bootstrap.api import SetupError, LangBotAPI
+
+
+def test_site_reasoning_proxy_is_admin_only_and_isolated_from_runtime(endpoint, monkeypatch):
+    http, root, manager = endpoint
+    url = root + "/api/site-reasoning"
+    manager.lock, manager.pending, manager.update_inflight = RLock(), None, False
+    config = {"revision": 0, "level": "high", "auto_escalate": True}
+    sites = Mock(return_value={"config": config, "available": True})
+    monkeypatch.setattr("bootstrap.server.console.sites", sites)
+    assert http.get(url, timeout=5).status_code == 401
+    assert http.post(url, json=config, timeout=5).status_code == 403
+    assert http.post(url, json=config, headers={**headers(root), "Origin": "https://other.invalid"},
+                     timeout=5).status_code == 403
+    assert http.post(root + "/api/sites", json={"action": "coder_settings", "config": config},
+                     headers=headers(root), timeout=5).status_code == 400
+    sites.assert_not_called()
+    assert http.get(url, headers=headers(root), timeout=5).json()["config"] == config
+    sites.assert_called_once_with(manager, {"action": "coder_settings"})
+    assert http.post(url, json=config, headers=headers(root), timeout=5).status_code == 200
+    sites.assert_called_with(manager, {"action": "coder_settings", "config": config})
+    manager.update_inflight = True
+    assert http.post(url, json=config, headers=headers(root), timeout=5).status_code == 400
+    assert sites.call_count == 2
 
 
 def test_task_endpoint_auth_query_validation_and_no_store(endpoint):

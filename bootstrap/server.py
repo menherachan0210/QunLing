@@ -563,8 +563,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(getattr(exc, 'status', 503), {'error': str(exc)})
             except Exception:
                 return self._send(503, {'error': '语音配置暂时无法读取。'})
-        if path in {"/api/runtime", "/api/system"}:
+        if path in {"/api/runtime", "/api/system", "/api/site-reasoning"}:
             try:
+                if path == "/api/site-reasoning":
+                    return self._send(200, console.sites(self.server.manager, {"action": "coder_settings"}))
                 operation = runtime.settings if path == "/api/runtime" else runtime.health
                 return self._send(200, operation(self.server.manager))
             except SetupError as exc:
@@ -654,6 +656,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, console.voice(self.server.manager, body, test=self.path.endswith('/test')))
             elif self.path == "/api/runtime":
                 return self._send(200, runtime.save(self.server.manager, body))
+            elif self.path == "/api/site-reasoning":
+                manager = self.server.manager
+                with manager.lock:
+                    if manager.pending or manager.update_inflight or manager.update_status()["busy"]:
+                        raise SetupError("配置或版本更新正在进行，请稍后重试。")
+                    return self._send(200, console.sites(manager, {"action": "coder_settings", "config": body}))
             elif self.path == "/api/configure":
                 revision = self.server.manager.submit(body)
                 return self._send(202, {"status": "accepted", **({"target_revision": revision} if revision else {})})
@@ -669,7 +677,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, self.server.manager.console_memory(body))
             elif self.path == "/api/sites":
                 from bootstrap.site_http import domain_status
-                if not isinstance(body, dict) or body.get("action") == "resource":
+                if not isinstance(body, dict) or body.get("action") in ("resource", "coder_settings"):
                     return self._send(400, {"error": "请求格式无效。"})
                 if body.get("action") == "domain_status" and isinstance(body.get("host"), str):
                     return self._send(200, domain_status(self.server.manager.state, body["host"]))

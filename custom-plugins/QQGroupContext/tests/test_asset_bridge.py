@@ -8,6 +8,7 @@ from PIL import Image
 import pytest
 
 from pkg import asset_bridge
+from pkg.site_context import prepare as prepare_site
 from pkg.errors import VisionError
 from qunling.assets import AssetError, AssetStore, image_name
 from qunling.network import Fetched
@@ -32,6 +33,33 @@ def fixture(monkeypatch, tmp_path):
     fetch = AsyncMock(return_value=Fetched("https://example.org/one.png", raw, "image/png"))
     monkeypatch.setattr(asset_bridge, "fetch_public", fetch)
     return scope, shared, context, raw, fetch
+
+
+@pytest.mark.asyncio
+async def test_site_only_imports_explicitly_chosen_visible_images(monkeypatch, tmp_path):
+    _, _, context, _, fetch = fixture(monkeypatch, tmp_path)
+    context.anchor = "99"
+    context.shown_messages = {"m_1": dict(display_name="甲", text="用这张画", image_refs=["img_1"])}
+    context.history["messages"] = [dict(message_id=32, sender_id=400, time=42), dict(message_id=33, sender_id=500)]
+    plugin = SimpleNamespace(contexts=SimpleNamespace(get=lambda *a: context))
+    api = SimpleNamespace(get_query_vars=AsyncMock(return_value={}), get_bot_uuid=AsyncMock(return_value="bot"))
+    args = plugin, api, 1, "query"
+    base = {"action": "code", "revision": 1}
+    params, evidence = await prepare_site(*args, base)
+    assert params == base and evidence["images"] == {}
+    assert [r["mid"] for r in evidence["rows"]] == ["32"]
+    for invalid in (dict(message_refs=["m_2"]), dict(reference_image_refs=["img_2"]),
+                    dict(message_refs=["m_1", "m_1"]), dict(reference_image_refs=["https://example.org"])):
+        with pytest.raises(VisionError):
+            await prepare_site(*args, {**base, **invalid})
+    fetch.assert_not_awaited()
+    params, evidence = await prepare_site(*args, {**base, "message_refs": ["m_1"], "reference_image_refs": ["img_1"]})
+    assert set(params) == {"action", "revision", "edits"}
+    assert params["edits"][0]["reference_only"] and params["edits"][0]["path"] == "refs/img_1.png"
+    assert evidence["images"] == {"32": 42} and evidence["rows"][0]["selected"]
+    assert evidence["scope"] == ["bot", "200", "300", "99"]
+    assert "example.org" not in str(evidence)
+    assert fetch.await_count == 1
 
 
 @pytest.mark.asyncio

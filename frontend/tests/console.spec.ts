@@ -208,6 +208,45 @@ test("reasoning settings save shared roles, supported choices and reload without
   });
 });
 
+test("website coding reasoning is independent and retains fixed or automatic mode", async ({
+  page,
+}) => {
+  const coding = "/api/site-reasoning";
+  const select = page.getByLabel("编程推理等级", { exact: true });
+  const automatic = page.getByRole("switch", { name: /复杂任务自动提升/ });
+  const open = async () => {
+    await page.getByRole("link", { name: "模型与能力" }).click();
+    await page.getByRole("button", { name: "推理等级", exact: true }).click();
+  };
+  const chat = (await (await page.request.get("/api/runtime")).json()).config;
+  await open();
+  await expect(select).toHaveValue("high");
+  await expect(automatic).toBeChecked();
+  await select.selectOption("xhigh");
+  await expect(automatic).toBeDisabled();
+  await select.selectOption("medium");
+  await automatic.uncheck();
+  await page.getByRole("button", { name: "应用设置", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("将用于新任务");
+  expect((await (await page.request.get(coding)).json()).config).toMatchObject({
+    level: "medium", auto_escalate: false,
+  });
+  expect((await (await page.request.get("/api/runtime")).json()).config).toEqual(chat);
+  await page.reload();
+  await open();
+  await expect(select).toHaveValue("medium");
+  await expect(automatic).not.toBeChecked();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await select.selectOption("high");
+  await automatic.check();
+  await page.getByRole("button", { name: "应用设置", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("将用于新任务");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({
+    path: "../.local/console-browser-results/coder-reasoning.png", fullPage: true,
+  });
+});
+
 test("native GIF defaults, settings and playback duration survive saving and reload", async ({
   page,
 }) => {

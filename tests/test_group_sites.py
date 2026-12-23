@@ -37,6 +37,45 @@ def change(revision, title="你好"):
     return {"action": "edit", "revision": revision, "edits": [{"path": "index.html", "content": "<h1>"+title+"</h1>"}]}
 
 
+def test_coding_policy_is_per_bot_and_never_changes_published_content(store):
+    store.apply(GROUP, SETUP)
+    initial = store.coder_settings()
+    assert initial == {"level": "high", "auto_escalate": True, "revision": 0}
+    before = store.apply(GROUP, {"action": "inspect"})
+    saved = store.coder_settings({**initial, "level": "medium", "auto_escalate": False})
+    assert saved["revision"] == 1 and Sites("workspace", "bot").coder_settings() == saved
+    assert Sites("other", "bot").coder_settings() == Sites("workspace", "other").coder_settings() == initial
+    assert store.apply(GROUP, {"action": "inspect"}) == before
+    with pytest.raises(SiteError) as ex:
+        store.coder_settings(initial)
+    assert ex.value.status == 409
+    for bad in [{"level": "max"}, {"level": []}, {"revision": True}, {"auto_escalate": "false"}, {"api_key": "secret"}]:
+        with pytest.raises(SiteError):
+            store.coder_settings({**saved, **bad})
+    assert store.coder_settings() == saved
+
+
+@pytest.mark.asyncio
+async def test_coding_policy_checks_management_permission(store, monkeypatch):
+    from qunling.site_host import manage
+    check = AsyncMock()
+    monkeypatch.setattr("qunling.proactive.host._authorized_bot", check)
+    ctx = NS(workspace_uuid="workspace")
+    read = {"action": "coder_settings"}
+    policy = await manage(None, ctx, "bot", read)
+    check.assert_awaited_once_with(None, ctx, "bot")
+    assert policy["config"] == store.coder_settings()
+    update = {**read, "config": {**policy["config"], "level": "xhigh"}}
+    check.side_effect = PermissionError()
+    with pytest.raises(PermissionError):
+        await manage(None, ctx, "bot", update)
+    assert store.coder_settings() == policy["config"]
+    check.side_effect = None
+    assert (await manage(None, ctx, "bot", update))["config"]["level"] == "xhigh"
+    assert (await manage(None, ctx, "bot", update))["status"] == 409
+    assert (await manage(None, ctx, "bot", {**read, "config": None}))["status"] == 400
+
+
 def link(state, key="preview"):
     return state[key+"_url"].split("/")[-2]
 
@@ -381,7 +420,7 @@ async def test_coder_does_not_hold_transaction_and_revalidates(store, monkeypatc
     user = member("给群网站做个抽签按钮")
     monkeypatch.setattr(site_coder,"available",lambda store:True)
     async def generate(store, data):
-        assert data == {"task":"给群网站做个抽签按钮","files":{},"images":[]}
+        assert data == {"task":"给群网站做个抽签按钮","files":{},"images":[], "reasoning_effort":"high"}
         store.apply(GROUP, change(1, "其他人的作品"))
         return {"summary":"抽签", "edits":change(1)["edits"]}
     monkeypatch.setattr(site_coder,"request",generate)
@@ -409,17 +448,20 @@ def test_public_host_cannot_act_as_admin_and_private_links_are_revocable(store, 
     state = store.apply(GROUP, {"action":"inspect"})
     private = url + "/api/sites" + state["public_path"]
     assert client.get(private).status_code == 403
-    assert client.get(private,headers=headers(url)).status_code == 200
+    preview = client.get(private, headers=headers(url))
+    assert preview.status_code == 200
+    assert "allow-same-origin" not in preview.headers["Content-Security-Policy"]
     assert client.get(url+state["public_path"]).status_code == 404
     custom = {"Host":DOMAIN}
     assert client.get(url+"/api/status",headers={**headers(url), **custom}).status_code == 403
     assert client.post(url+"/api/sites",json=request,headers={**headers(url),**custom}).status_code == 403
-    assert "密码" in client.get(url,headers=custom).text
-    assert client.post(url,data={"password":"bad"},headers=custom).status_code == 403
+    locked = client.get(url, headers=custom)
+    assert "密码" in locked.text and "allow-same-origin" not in locked.headers["Content-Security-Policy"]
+    denied = client.post(url, data={"password":"bad"}, headers=custom)
+    assert denied.status_code == 403 and "allow-same-origin" not in denied.headers["Content-Security-Policy"]
     result = client.post(url,data={"password":"site-secret"},headers=custom)
     assert result.ok and "<h1>你好</h1>" in result.text and "<iframe" not in result.text
-    assert "sandbox allow-scripts" in result.headers["Content-Security-Policy"]
-    assert "allow-same-origin" not in result.headers["Content-Security-Policy"]
+    assert "sandbox allow-scripts allow-same-origin" in result.headers["Content-Security-Policy"]
     assert "connect-src 'none'" in result.headers["Content-Security-Policy"]
     assert result.headers["Cache-Control"] == "private, no-store"
     assert "正在打开群网站" not in result.text
@@ -427,7 +469,53 @@ def test_public_host_cannot_act_as_admin_and_private_links_are_revocable(store, 
     for encoding in ("identity", "gzip", "gzip;q=0"):
         direct = client.get(url, headers={**custom, "Accept-Encoding": encoding})
         assert direct.ok and "你好" in direct.text
+        assert "sandbox allow-scripts allow-same-origin" in direct.headers["Content-Security-Policy"]
         assert ("Content-Encoding" in direct.headers) == (encoding == "gzip")
     assert client.head(url, headers=custom).status_code == 200
     assert client.get(url + "/?page=../index.html", headers=custom).status_code == 404
     assert client.get(url + "/?page=index.html&page=index.html", headers=custom).status_code == 404
+
+
+def test_only_published_custom_host_pages_get_storage(store, endpoint, monkeypatch):
+    client, url, _ = endpoint
+    def resource(manager, body):
+        assert body["action"] == "resource"
+        try:
+            return store.page(**{k: v for k, v in body.items() if k != "action"})
+        except SiteError as exc:
+            raise ProactiveAPIError(str(exc), exc.status)
+    monkeypatch.setattr(console, "sites", resource)
+    store.apply(GROUP, SETUP)
+    update = change(1)
+    update["edits"].append({"path": "play.html", "content": "<p>游戏</p>"})
+    store.apply(GROUP, update, actor="50001", request="m1")
+    state = store.apply(GROUP, change(2, "未发布"))
+    domain = {"Host": DOMAIN}
+    for page in (client.get(url, headers=domain), client.get(url + "/?page=play.html", headers=domain),
+                 client.head(url, headers=domain)):
+        assert page.status_code == 200
+        csp = page.headers["Content-Security-Policy"]
+        assert "sandbox allow-scripts allow-same-origin" in csp
+        assert all(f"{name} 'none'" in csp for name in (
+            "connect-src", "frame-src", "frame-ancestors", "worker-src", "form-action", "object-src", "base-uri"))
+        assert page.headers["Cross-Origin-Opener-Policy"] == "same-origin"
+        assert page.headers["Origin-Agent-Cluster"] == "?1"
+    assert client.get(url, headers={"Host": "unbound.example.org"}).status_code == 404
+    for key in ("preview_path", "public_path"):
+        for route, hdrs in ((state[key], domain), ("/api/sites" + state[key], headers(url))):
+            page = client.get(url + route, headers=hdrs)
+            assert page.ok and "sandbox allow-scripts" in page.headers["Content-Security-Policy"]
+            assert "allow-same-origin" not in page.headers["Content-Security-Policy"]
+    shared = store.apply(GROUP, {**SETUP, "revision": 3, "host": ""})
+    page = client.get(url + shared["public_path"])
+    assert page.ok and "allow-same-origin" not in page.headers["Content-Security-Policy"]
+    assert client.get(url, headers=domain).status_code == 404
+
+
+@pytest.mark.parametrize("extra", [{}, {"draft": True}, {"draft": None}])
+def test_unconfirmed_publication_never_enables_storage(endpoint, monkeypatch, extra):
+    client, url, _ = endpoint
+    document = base64.b64encode(gzip.compress(b"<p>preview</p>")).decode()
+    monkeypatch.setattr(console, "sites", lambda *_: {"html_gzip": document, **extra})
+    response = client.get(url, headers={"Host": DOMAIN})
+    assert response.ok and "allow-same-origin" not in response.headers["Content-Security-Policy"]

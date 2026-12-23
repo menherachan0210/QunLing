@@ -1,5 +1,29 @@
 name: qunling-sites
 services:
+  browser:
+    build:
+      context: .
+      dockerfile: Dockerfile.browser
+    restart: unless-stopped
+    init: true
+    network_mode: none
+    read_only: true
+    user: "65534:65534"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 128
+    mem_limit: 512m
+    memswap_limit: 512m
+    mem_reservation: 190m
+    cpus: 0.75
+    tmpfs:
+      - /tmp:rw,size=112m,noexec,nosuid,nodev,mode=1777
+    volumes:
+      - ${SITE_SOCKET_DIR:?provide SITE_SOCKET_DIR}/browser:/run/check:rw
+    logging:
+      options:
+        max-size: 1m
+        max-file: "2"
   coder:
     image: python:3.12-slim
     restart: unless-stopped
@@ -11,8 +35,8 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     pids_limit: 64
-    mem_limit: 192m
-    memswap_limit: 256m
+    mem_limit: 512m
+    memswap_limit: 768m
     cpus: 0.55
     tmpfs:
       - /tmp:rw,size=24m,noexec,nosuid,nodev,mode=1777

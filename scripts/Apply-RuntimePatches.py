@@ -36,6 +36,7 @@ PATCHES = (
     ("host-memory-recall.patch", "host", False),
     ("host-qq-status.patch", "host", False),
     ("host-qq-member-sessions.patch", "host", False),
+    ("host-site-outcomes.patch", "host", False),
     ("onebot-group-trigger.patch", "host", False),
     ("chroma-delete-count.patch", "host", False),
     ("onebot-image-vision.patch", "host", False),

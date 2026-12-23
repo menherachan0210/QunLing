@@ -13,10 +13,14 @@ _LINK = re.compile(r"/s/([0-9a-f]{40})/")
 # Limit peak memory when the internal JSON transfer contains a large page.
 _SLOTS = threading.BoundedSemaphore(1)
 _BASE = ("default-src 'none'; object-src 'none'; base-uri 'none'; worker-src 'none'; connect-src 'none'; "
-         "frame-ancestors 'self'; style-src 'unsafe-inline' data:; ")
-_ISOLATED = (_BASE + "sandbox allow-scripts; frame-src 'none'; script-src 'unsafe-inline' data:; "
-             "img-src data:; font-src data:; form-action 'none'")
-_LOCKED = _BASE + "form-action 'self'"
+         "style-src 'unsafe-inline' data:; ")
+_PAGE = (_BASE + "frame-src 'none'; script-src 'unsafe-inline' data:; img-src data:; font-src data:; "
+         "form-action 'none'; ")
+_ISOLATED = _PAGE + "frame-ancestors 'self'; sandbox allow-scripts"
+# Only a published site on its own origin can use browser storage. The CSP
+# sandbox stays on the HTTP response and the live page cannot be embedded.
+_PUBLISHED = _PAGE + "frame-ancestors 'none'; sandbox allow-scripts allow-same-origin"
+_LOCKED = _BASE + "frame-ancestors 'self'; form-action 'self'"
 _LOCK_FORM = """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>访问群网站</title>
 <style>body{margin:0;background:#f4f6f5;display:grid;place-items:center;min-height:100dvh;color:#203830;
@@ -61,6 +65,9 @@ def _respond(handler, body, policy, status=200, *, compressed=False):
     handler.send_header("Referrer-Policy", "no-referrer")
     handler.send_header("X-Robots-Tag", "noindex, nofollow")
     handler.send_header("Content-Security-Policy", policy)
+    if policy == _PUBLISHED:
+        handler.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        handler.send_header("Origin-Agent-Cluster", "?1")
     handler.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
     handler.end_headers()
     if handler.command != "HEAD":
@@ -119,7 +126,11 @@ def website(handler):
             # Decode only the internal JSON transport. Browsers receive ordinary HTML.
             raw = base64.b64decode(data["html_gzip"], validate=True)
             compressed = _accepts_gzip(handler.headers.get("Accept-Encoding", ""))
-            _respond(handler, raw if compressed else gzip.decompress(raw), _ISOLATED, compressed=compressed)
+            # Sites.page has checked the exact host binding and any password.
+            # Keep /s/ links, console previews and unknown responses opaque.
+            published = not trusted and bool(host) and path == "/" and data.get("draft") is False
+            _respond(handler, raw if compressed else gzip.decompress(raw),
+                     _PUBLISHED if published else _ISOLATED, compressed=compressed)
     except (ValueError, SetupError, KeyError, OSError) as exc:
         status = 404 if getattr(exc, "status", 503) in (400, 403, 404) else 503
         handler._send(status, {"error": "页面不存在。" if status == 404 else "页面暂不可用。"})

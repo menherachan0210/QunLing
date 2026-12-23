@@ -367,11 +367,12 @@ class QQActions:
 
 async def handle(handler, data, binding, identity):
     """Validate the calling plugin and resolve the actual live Host Query."""
+    params = None
     try:
         if (getattr(identity, "plugin_author", None), getattr(identity, "plugin_name", None)) != ("local", "QQGroupContext"):
             raise QQActionError("QQ 操作只能由已安装的群聊工具发起。")
         params = data.get("params")
-        if not isinstance(params, dict) or set(params) - {"query_id", "query_uuid", "catalog", "operation", "arguments", "category"}:
+        if not isinstance(params, dict) or set(params) - {"query_id", "query_uuid", "catalog", "operation", "arguments", "category", "site_evidence"}:
             raise QQActionError("QQ 工具请求格式无效。")
         query = await handler._resolve_query(params, binding)
         if query is None or str(query.bot_uuid) != str(data.get("bot_uuid")):
@@ -412,6 +413,7 @@ async def handle(handler, data, binding, identity):
             from qunling.site_host import from_qq
             service.site_jobs = _service(runtime.ap).site_jobs
             service.site_owner = _scope(query)
+            service.site_evidence = params.get("site_evidence")
 
             async def check_site_job():
                 # The original chat may have finished normally. Recheck the live
@@ -432,6 +434,9 @@ async def handle(handler, data, binding, identity):
         return {"status": "error", "code": "capacity",
                 "error": "服务器暂时繁忙，这次操作没有完成；本轮不要重复请求，也不要把资源不足说成文件损坏。"}
     except (QQActionError, AssetError, ValueError) as error:
+        if isinstance(params, dict) and params.get("operation") == "group_site":
+            return {"status": "error", "error": str(error), "site_reason": getattr(
+                error, "reason", "permission" if isinstance(error, QQActionError) else "invalid")}
         return {"status": "error", "error": str(error)}
     except Exception:
         return {"status": "error", "error": "QQ 工具暂不可用，尚未确认操作成功。"}

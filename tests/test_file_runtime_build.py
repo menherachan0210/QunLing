@@ -94,6 +94,8 @@ def test_failed_worker_startup_cannot_reuse_previous_heartbeat(tmp_path, monkeyp
     from qunling import daemon
     heartbeat = tmp_path / "old-heartbeat"
     heartbeat.write_text(str(os.getpid()))
+    shared = tmp_path / daemon.WORKER_HEARTBEAT
+    shared.touch()
     monkeypatch.setenv("QUNLING_WORKER_HEARTBEAT", str(heartbeat))
     monkeypatch.setenv("QUNLING_DATA_DIR", str(tmp_path))
     def unavailable(*args):
@@ -102,6 +104,7 @@ def test_failed_worker_startup_cannot_reuse_previous_heartbeat(tmp_path, monkeyp
     with pytest.raises(OSError):
         asyncio.run(daemon.serve())
     assert not heartbeat.exists()
+    assert not shared.exists()
 
 
 def test_supervisor_restarts_worker_and_cleans_children_on_stop(tmp_path, monkeypatch):
